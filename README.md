@@ -22,6 +22,8 @@ originally came from (green).*
   the way back to the original literals
 - Read the stored bits of any symbol: Huffman code, extra bits, length, distance
 - See where the space goes: literals, copies and overhead, per file and block
+- Measure the data: entropy, minimum, maximum, spread and distribution of its
+  values, and how small simple models could make it
 - Inspect corrupt files up to the damage, with a list of problems
 - Open files of 100 MB and more
 
@@ -41,6 +43,10 @@ really are.
 ### One symbol per line
 
 ![A list of deflate literals and copies with their Huffman codes and extra bits](docs/list.png)
+
+### Statistics
+
+![Sizes according to two entropy models, a table with properties of the data, and histograms](docs/statistics.png)
 
 ### Damaged files
 
@@ -104,6 +110,9 @@ On Windows, a checkout with a very long path can make the linker fail with
 - Selecting a copy outlines the elements that produced the bytes it repeats.
   These can be copies too; *Trace back to the original literals* follows them
   all the way.
+- **Statistics** describes the values in the file or the selected part, and
+  compares its size with two models. *Order 0* codes every byte ideally by how
+  often it occurs, *order 1* by how often it follows the byte before it.
 - Damaged files show everything up to the damage, with a list of problems.
 
 | Key | |

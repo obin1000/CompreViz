@@ -47,6 +47,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             longest = longest.max(origins.longest_chain);
         }
     }
+    let start = Instant::now();
+    let analysis = doc.analyse(None, &|| true).expect("not stopped");
+    println!("statistics: {:.2?}", start.elapsed());
+    println!(
+        "ideal size: {:.0} bytes (order 0), {:.0} bytes (order 1)",
+        analysis.order_0_bits() / 8.0,
+        analysis.order_1_bits() / 8.0
+    );
     println!("slowest of 200 jumps: {:.2?}", slowest[0]);
     println!("slowest preview: {:.2?}", slowest[1]);
     println!("slowest trace to literals: {:.2?}, longest chain {longest}", slowest[2]);

@@ -472,3 +472,98 @@ fn cancelling_stops() {
     let result = Document::parse(Arc::from(gzip(SAMPLE, 6)), None, "", &control);
     assert_eq!(result.err(), Some(ParseError::Cancelled));
 }
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6 * b.abs().max(1.0)
+}
+
+/// Checks an analysis against the decompressed bytes it is about, counted in
+/// the most direct way.
+fn check_analysis(analysis: &Analysis, expected: &[u8]) {
+    let count = |byte: u8| expected.iter().filter(|&&b| b == byte).count() as u64;
+    let counts: Vec<_> = (0..=255).map(|b| (u64::from(b), count(b))).collect();
+    let counts: Vec<_> = counts.into_iter().filter(|&(_, count)| count > 0).collect();
+    assert_eq!(analysis.output.iter().collect::<Vec<_>>(), counts);
+    assert_eq!(analysis.unknown, 0);
+
+    let stats = &analysis.stats;
+    assert_eq!(analysis.copy_lengths.count(), stats.copies);
+    assert_eq!(analysis.copy_distances.count(), stats.copies);
+    let total = |d: &Distribution| d.iter().map(|(value, count)| value * count).sum::<u64>();
+    assert_eq!(total(&analysis.copy_lengths), stats.copy_output);
+    assert_eq!(total(&analysis.literal_runs), stats.literal_output);
+    assert_eq!(analysis.literals.count(), stats.literal_output);
+}
+
+#[test]
+fn statistics_match_other_calculations() {
+    // Worked out with a few lines of Python.
+    let raw_snappy = snap::raw::Encoder::new().compress_vec(SAMPLE).unwrap();
+    for file in [gzip(SAMPLE, 0), gzip(SAMPLE, 9), framed_snappy(SAMPLE), raw_snappy] {
+        let doc = open(&file, None, "x.snappy").unwrap();
+        let analysis = doc.analyse(None, &|| true).unwrap();
+        check_analysis(&analysis, SAMPLE);
+        assert_eq!((analysis.output.min(), analysis.output.max()), (Some(10), Some(121)));
+        assert_eq!(analysis.output.distinct(), 35);
+        assert!(close(analysis.output.mean().unwrap(), 87.42574009031611));
+        assert!(close(analysis.output.variance().unwrap(), 988.2352029771032));
+        assert!(close(analysis.order_0_bits(), 35794.64960404003));
+        assert!(close(analysis.order_1_bits(), 15221.722400876999));
+        assert_eq!(analysis.stored.count(), file.len() as u64);
+    }
+}
+
+#[test]
+fn statistics_of_parts() {
+    // Large enough for several blocks, and for old output to be dropped.
+    let content = [text(1_500_000, 41), noise(70_000), text(200_000, 42)].concat();
+    let gz = [gzip(&content, 6), gzip(&content[..50_000], 1)].concat();
+    let both = [&content[..], &content[..50_000]].concat();
+    for (file, expected) in [(gz, &both), (framed_snappy(&content), &content)] {
+        let doc = open(&file, None, "").unwrap();
+        check_analysis(&doc.analyse(None, &|| true).unwrap(), expected);
+        let nodes: Vec<_> = (0..doc.nodes().len() as NodeId)
+            .filter(|&id| !doc.node(id).output.is_empty())
+            .collect();
+        assert!(nodes.len() > 20);
+        for &id in nodes.iter().step_by(nodes.len() / 20) {
+            let output = &doc.node(id).output;
+            let analysis = doc.analyse(Some(id), &|| true).unwrap();
+            check_analysis(&analysis, &expected[output.start as usize..output.end as usize]);
+        }
+    }
+}
+
+#[test]
+fn statistics_of_unusual_files() {
+    // A copy from further back than any encoder goes: 100,000 bytes of noise,
+    // of which the first 64 are repeated.
+    let mut content = noise(100_000);
+    let mut file = vec![0xe0, 0x8d, 0x06, 62 << 2, 0x9f, 0x86, 0x01];
+    file.extend(&content);
+    file.extend([63 << 2 | 3, 0xa0, 0x86, 0x01, 0x00]);
+    content.extend_from_within(..64);
+    let doc = open(&file, Some("snappy"), "").unwrap();
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let analysis = doc.analyse(None, &|| true).unwrap();
+    check_analysis(&analysis, &content);
+    assert_eq!(analysis.copy_distances.max(), Some(100_000));
+
+    // Data from a dictionary is counted apart.
+    let doc = open(include_bytes!("fixtures/python-dictionary.zlib"), None, "").unwrap();
+    let analysis = doc.analyse(None, &|| true).unwrap();
+    let missing = doc.preview(0..doc.output_len(), &|| true).iter().filter(|b| b.is_none()).count();
+    assert_eq!(analysis.unknown, missing as u64);
+    assert_eq!(analysis.output.count() + analysis.unknown, doc.output_len());
+
+    // Damaged and empty files have statistics too.
+    let half = gzip(SAMPLE, 6);
+    let doc = open(&half[..half.len() / 2], None, "").unwrap();
+    let analysis = doc.analyse(None, &|| true).unwrap();
+    check_analysis(&analysis, &SAMPLE[..doc.output_len() as usize]);
+    let doc = open(&gzip(b"", 6), None, "").unwrap();
+    assert_eq!(doc.analyse(None, &|| true).unwrap().order_1_bits(), 0.0);
+
+    let doc = open(&gzip(SAMPLE, 6), None, "").unwrap();
+    assert!(doc.analyse(None, &|| false).is_none());
+}

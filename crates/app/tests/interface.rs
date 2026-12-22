@@ -96,6 +96,14 @@ impl Window {
         panic!("no copy near {pos:?}");
     }
 
+    fn wait_while(&mut self, text: &str) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while self.shows(text) {
+            assert!(Instant::now() < give_up, "still {text:?}");
+            self.settle();
+        }
+    }
+
     fn screenshot(&mut self, name: &str) {
         if let Some(folder) = std::env::var_os(SCREENSHOTS) {
             self.harness.remove_cursor();
@@ -148,6 +156,29 @@ fn selecting_in_the_binary_view_explains_a_copy() {
 }
 
 #[test]
+fn shows_statistics_of_the_file_and_its_parts() {
+    let mut data = GZIP.to_vec();
+    data.extend(GZIP);
+    let mut window = Window::open("two.gz", &data, Theme::Dark);
+    window.click_label("Statistics");
+    window.wait_while("Decompressing");
+    window.assert_shows("Whole file");
+    window.assert_shows("Order 1 model");
+    // Twice the sample, of 7,972 bytes.
+    window.assert_shows("15,944");
+    window.assert_shows("Copy distances");
+    window.screenshot("statistics");
+
+    window.click_label("Gzip member 2");
+    window.wait_while("Decompressing");
+    window.assert_shows("7,972");
+    assert!(!window.shows("15,944"));
+    window.click_label("Show the whole file");
+    window.wait_while("Decompressing");
+    window.assert_shows("15,944");
+}
+
+#[test]
 fn shows_snappy_in_light_mode() {
     let data: Vec<u8> = SAMPLE.iter().copied().cycle().take(150_000).collect();
     let mut window = Window::open("sample.sz", &snappy(&data), Theme::Light);
@@ -176,11 +207,7 @@ fn offers_newer_versions() {
     let mut window = Window::open("sample.txt.gz", GZIP, Theme::Dark);
     window.app().check_for_updates_at(&url);
     window.harness.step();
-    let give_up = Instant::now() + Duration::from_secs(30);
-    while window.shows("Checking for updates") {
-        assert!(Instant::now() < give_up, "still checking");
-        window.settle();
-    }
+    window.wait_while("Checking for updates");
     window.assert_shows("CompreViz 99.0.0 is available.");
     window.screenshot("update");
     window.click_label("Not now");

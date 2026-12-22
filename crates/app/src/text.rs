@@ -14,6 +14,12 @@ pub fn count(value: u64) -> String {
     out
 }
 
+/// A number that is not negative, with one decimal.
+pub fn decimal(value: f64) -> String {
+    let tenths = (value * 10.0).round() as u64;
+    format!("{}.{}", count(tenths / 10), tenths % 10)
+}
+
 pub fn plural(value: u64, singular: &str) -> String {
     let s = if value == 1 { "" } else { "s" };
     format!("{} {singular}{s}", count(value))
@@ -137,6 +143,8 @@ mod tests {
         assert_eq!(count(0), "0");
         assert_eq!(count(999), "999");
         assert_eq!(count(1_234_567), "1,234,567");
+        assert_eq!(decimal(0.04), "0.0");
+        assert_eq!(decimal(1442.96), "1,443.0");
         assert_eq!(size(1023), "1023 B");
         assert_eq!(size(1024 * 1024 - 1), "1.0 MiB");
         assert_eq!(offset(83), "0xa.3");
