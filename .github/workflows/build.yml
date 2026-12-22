@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -21,6 +22,24 @@ defaults:
     shell: bash
 
 jobs:
+  version:
+    name: Version
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The app compares its own version with the tag to see if it is outdated.
+      - name: Compare the tag with Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has version $version"
+            exit 1
+          fi
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -61,6 +80,9 @@ jobs:
 
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+        env:
+          # Lets the published app replace itself with newer versions.
+          COMPREVIZ_SELF_UPDATE: ${{ github.ref_type == 'tag' && '1' || '' }}
 
       - name: Open a file in the real app
         run: |
@@ -74,20 +96,41 @@ jobs:
           path: launch.png
           if-no-files-found: ignore
 
-      # A tar file, because artifacts do not keep the permission to execute.
+      # The app looks for these names when it updates itself; see update.rs.
+      # A tar file keeps the permission to execute, a plain download does not.
       - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           mkdir dist
-          cp README.md LICENSE-* dist/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/compreviz.exe dist/
+            cp target/release/compreviz.exe "dist/compreviz-$TARGET.exe"
           else
-            cp target/release/compreviz dist/
-            tar -czf compreviz.tar.gz -C dist .
-            rm -r dist && mkdir dist && mv compreviz.tar.gz dist/
+            tar -czf "dist/compreviz-$TARGET.tar.gz" README.md LICENSE-* -C target/release compreviz
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compreviz-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [version, lint, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # A draft first, so that nobody is offered a release without its files.
+      - name: Publish the downloads
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'compreviz-*' --dir downloads
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --title "CompreViz ${GITHUB_REF_NAME#v}" downloads/*/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
