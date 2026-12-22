@@ -296,6 +296,56 @@ impl View {
     }
 }
 
+/// Where `bits` are written on the row that shows `row`, in characters after
+/// the gutter: at most three pieces, from the first bit to the last.
+///
+/// Bytes have their most significant bit on the left, except where packed data
+/// is written bit by bit. What starts or ends inside a byte can then be in
+/// separate places: the rest of the first byte is on its left, and the start
+/// of the last byte on its right.
+fn columns(mode: Mode, bits: BitRange, row: BitRange, packed: bool) -> Vec<(f32, f32)> {
+    let (start, end) = (bits.start.max(row.start), bits.end.min(row.end));
+    if start >= end {
+        return Vec::new();
+    }
+    let is_aligned = BitRange::new(start, end).is_byte_aligned();
+    let column = |byte: u64, place: u64| {
+        let at = byte as f32 * mode.byte_chars();
+        match mode {
+            // Leaves some space between bytes, because the pieces on both
+            // sides of it are not neighbours in the data.
+            Mode::Hex if packed && !is_aligned => at - 0.35 + place as f32 / 8.0 * 2.7,
+            Mode::Hex => at - 0.5 + place as f32 / 8.0 * 3.0,
+            _ => at + place as f32,
+        }
+    };
+    let (first, last) = ((start - row.start) / 8, (end - 1 - row.start) / 8);
+    let (from, to) = (start % 8, (end - 1) % 8 + 1);
+    if mode == Mode::Bits && packed {
+        return vec![(column(first, from), column(last, to))];
+    }
+    let in_byte = |byte, from, to| (column(byte, 8 - to), column(byte, 8 - from));
+    if first == last {
+        return vec![in_byte(first, from, to)];
+    }
+    let mut pieces = Vec::new();
+    let (mut whole_start, mut whole_end) = (first, last + 1);
+    if from > 0 {
+        pieces.push(in_byte(first, from, 8));
+        whole_start += 1;
+    }
+    if to < 8 {
+        whole_end -= 1;
+    }
+    if whole_start < whole_end {
+        pieces.push((column(whole_start, 0), column(whole_end - 1, 8)));
+    }
+    if to < 8 {
+        pieces.push(in_byte(last, 0, to));
+    }
+    pieces
+}
+
 /// Everything needed to draw one frame.
 struct Frame<'a> {
     doc: &'a Document,
@@ -436,32 +486,11 @@ impl Frame<'_> {
 
     /// Where `bits` are drawn on the row at height `y` that shows `row`.
     fn rects(&self, bits: BitRange, row: BitRange, y: f32, packed: bool) -> Vec<Rect> {
-        let (start, end) = (bits.start.max(row.start), bits.end.min(row.end));
-        if start >= end {
-            return Vec::new();
-        }
-        let is_hex = self.layout.mode == Mode::Hex;
-        let cell = self.layout.mode.byte_chars();
-        let rect = |byte: u64, from: f32, to_byte: u64, to: f32| {
-            let column = |byte: u64, bit: f32| {
-                let at = byte as f32 * cell;
-                if is_hex { at + bit / 8.0 * cell - 0.5 } else { at + bit }
-            };
-            let (left, right) = (self.x(column(byte, from)), self.x(column(to_byte, to)));
-            Rect::from_min_max(pos2(left + 0.5, y + 1.0), pos2(right - 0.5, y + ROW - 1.0))
-        };
-        let (first, last) = ((start - row.start) / 8, (end - 1 - row.start) / 8);
-        let from = (start % 8) as f32;
-        let to = ((end - 1) % 8 + 1) as f32;
-        if packed || BitRange::new(start, end).is_byte_aligned() {
-            return vec![rect(first, from, last, to)];
-        }
-        // Whole bytes are written with the most significant bit on the left.
-        (first..=last)
-            .map(|byte| {
-                let from = if byte == first { from } else { 0.0 };
-                let to = if byte == last { to } else { 8.0 };
-                rect(byte, 8.0 - to, byte, 8.0 - from)
+        columns(self.layout.mode, bits, row, packed)
+            .into_iter()
+            .map(|(from, to)| {
+                let (left, right) = (self.x(from), self.x(to));
+                Rect::from_min_max(pos2(left + 0.5, y + 1.0), pos2(right - 0.5, y + ROW - 1.0))
             })
             .collect()
     }
@@ -645,6 +674,11 @@ impl Frame<'_> {
             } else {
                 self.rects(bits, self.row_bits(id, within), y, doc.is_bit_packed(id))
             };
+            // Shows that the pieces belong together.
+            for pair in rects.windows(2) {
+                let y = pair[0].bottom();
+                self.painter.hline(pair[0].right()..=pair[1].left(), y, stroke);
+            }
             for rect in rects {
                 self.painter.rect_stroke(rect, 2, stroke, StrokeKind::Middle);
                 if row == first {
@@ -706,5 +740,119 @@ fn short_len(bits: u64) -> String {
         format!("{bits} b")
     } else {
         format!("{} B", bits.div_ceil(8))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compreviz_core::Control;
+    use egui_kittest::Harness;
+
+    use super::*;
+    use crate::loading::Input;
+
+    /// Which part of a row belongs to a digit, including the space around it.
+    fn digit_columns(digit: u64) -> (f32, f32) {
+        let at = (digit / 2 * 3) as f32;
+        if digit.is_multiple_of(2) { (at - 0.5, at + 1.0) } else { (at + 1.0, at + 2.5) }
+    }
+
+    /// The bits that a digit stands for: the high half of a byte comes first.
+    fn digit_bits(digit: u64) -> BitRange {
+        let start = digit / 2 * 8 + if digit.is_multiple_of(2) { 4 } else { 0 };
+        BitRange::new(start, start + 4)
+    }
+
+    fn overlaps(a: BitRange, b: BitRange) -> bool {
+        a.start < b.end && b.start < a.end
+    }
+
+    #[test]
+    fn colours_are_under_the_digits_that_hold_the_bits() {
+        let row = BitRange::bytes(0, 6);
+        for start in 0..48 {
+            for end in start + 1..=48 {
+                let bits = BitRange::new(start, end);
+                for packed in [false, true] {
+                    let pieces = columns(Mode::Hex, bits, row, packed);
+                    for digit in 0..12 {
+                        let (left, right) = digit_columns(digit);
+                        let is_coloured = pieces
+                            .iter()
+                            .any(|piece| piece.0 < right - 0.001 && left + 0.001 < piece.1);
+                        let expected = overlaps(bits, digit_bits(digit));
+                        assert_eq!(is_coloured, expected, "{bits:?}, digit {digit}, {packed}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every bit has its own place, whichever symbol it belongs to.
+    #[test]
+    fn neighbours_do_not_overlap() {
+        let row = BitRange::bytes(0, 3);
+        for mode in [Mode::Hex, Mode::Bits] {
+            for packed in [false, true] {
+                for (a, b) in (1..24).flat_map(|a| (a + 1..=24).map(move |b| (a, b))) {
+                    let before = columns(mode, BitRange::new(0, a), row, packed);
+                    let after = columns(mode, BitRange::new(a, b), row, packed);
+                    for (p, q) in before.iter().flat_map(|p| after.iter().map(move |q| (p, q))) {
+                        let overlap = p.1.min(q.1) - p.0.max(q.0);
+                        // Whole bytes may use the space between bytes.
+                        assert!(overlap < 0.16, "{mode:?} {packed} 0..{a}..{b}: {p:?} {q:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_a_digit_selects_what_it_holds() {
+        let data: &[u8] = include_bytes!("../../core/tests/fixtures/gnu-gzip.gz");
+        let doc = Document::parse(data.into(), None, "", &Control::default()).unwrap();
+        let session = Session::new(doc, Input::Bytes("sample.gz".into(), data.into()));
+        let mut harness = Harness::builder().with_size([700.0, 600.0]).build_ui_state(
+            |ui, (view, session, corner): &mut (View, Session, Pos2)| {
+                *corner = ui.max_rect().min;
+                view.show(ui, session);
+            },
+            (View::new(), session, Pos2::ZERO),
+        );
+        harness.run();
+        let probe = harness.ctx.fonts_mut(|fonts| fonts.glyph_width(&FONT, '0'));
+        let (view, session, corner) = harness.state();
+        let doc = session.doc.clone();
+        let layout = view.layout.as_ref().unwrap();
+        let first = doc.leaves().iter().position(|&id| doc.is_bit_packed(id)).unwrap();
+        let mut places = Vec::new();
+        for leaf in first..first + 2 {
+            let bits = doc.node(doc.leaves()[leaf]).bits;
+            let first_byte = bits.first_byte();
+            // The first and last bytes can be shared with other parts.
+            for digit in 2..layout.bytes_per_row * 2 {
+                let held = digit_bits(digit);
+                let held = BitRange::new(held.start + first_byte * 8, held.end + first_byte * 8);
+                let column = (digit / 2 * 3 + digit % 2) as f32 + 0.5;
+                let row = (layout.starts[leaf] + 1) as f32;
+                let offset = vec2((GUTTER + column) * probe, (row + 0.5) * ROW);
+                places.push((*corner + offset, held));
+            }
+        }
+        assert!(places.len() > 40);
+        for (pos, held) in places {
+            harness.state_mut().1.deselect();
+            harness.hover_at(pos);
+            harness.step();
+            harness.drag_at(pos);
+            harness.step();
+            harness.drop_at(pos);
+            harness.step();
+            let selected = harness.state().1.selected_bits();
+            assert!(
+                selected.is_some_and(|bits| overlaps(bits, held)),
+                "{selected:?} instead of something in {held:?}"
+            );
+        }
     }
 }
