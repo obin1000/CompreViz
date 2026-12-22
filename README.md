@@ -58,20 +58,36 @@ really are.
 
 If detection fails, or is wrong, the format can be chosen by hand.
 
-## Running
+## Installing
 
-There are no ready-made downloads yet. With [Rust](https://rustup.rs) installed:
+Download CompreViz from the
+[latest release](https://github.com/obin1000/CompreViz/releases/latest):
+
+| System | File |
+|---|---|
+| Windows (x86-64) | `compreviz-windows-x86_64.exe` |
+| Linux (x86-64) | `compreviz-linux-x86_64.tar.gz` |
+| macOS (Apple silicon) | `compreviz-macos-arm64.tar.gz` |
+
+It is a single file that needs no installation. The downloads are not signed,
+so Windows and macOS warn about them the first time.
+
+### Updates
+
+A downloaded CompreViz asks GitHub at every start whether there is a newer
+release, and offers to install it. Nothing is downloaded until you choose
+*Update*. The check can be turned off, or done by hand, in the *Help* menu. An
+app that you built yourself only checks when you ask, and never replaces itself.
+
+### Building it yourself
+
+With [Rust](https://rustup.rs) installed:
 
     git clone https://github.com/obin1000/CompreViz
     cd CompreViz
     cargo run --release -- FILE
 
 The file is optional: you can also drop one on the window.
-
-CompreViz is developed on Windows. It is meant to run on Linux and macOS too,
-but has not been tested there yet. Linux needs the
-usual development packages for windowed Rust programs, and a desktop portal for
-the file dialog.
 
 On Windows, a checkout with a very long path can make the linker fail with
 `LNK1104`. Set `CARGO_TARGET_DIR` to a short path to avoid it.
@@ -132,6 +148,17 @@ randomly damaged files. The interface tests run without a window; set
 
 `cargo run --release -p compreviz-core --example measure -- FILE` measures how
 long a file takes to analyse.
+
+## Releasing
+
+Raise `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and
+commit both. Then push a tag with the same version:
+
+    git tag v0.2.0
+    git push origin v0.2.0
+
+GitHub tests and builds the app on all systems and publishes the release.
+Existing apps offer it at their next start.
 
 ## Licence
 
