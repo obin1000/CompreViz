@@ -107,6 +107,11 @@ impl Session {
         }
     }
 
+    pub fn deselect(&mut self) {
+        self.selection = None;
+        self.details = Details::default();
+    }
+
     pub fn select_and_reveal(&mut self, selection: Selection, ctx: &egui::Context) {
         self.select(selection, ctx);
         self.reveal = self.selected_bits().map(|bits| bits.start);

@@ -10,6 +10,7 @@ use crate::inspector::{Inspector, swatch};
 use crate::loading::{Failure, Input, Loading};
 use crate::overview::Overview;
 use crate::session::Session;
+use crate::statistics::StatisticsView;
 use crate::tree::Tree;
 use crate::update::{self, Updater};
 use crate::view::{Mode, View};
@@ -19,6 +20,13 @@ use crate::{NAME, text, theme};
 const CHECK_AT_START: &str = "check_for_updates_at_start";
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+
+/// What the middle of the window shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    File(Mode),
+    Statistics,
+}
 
 enum State {
     Empty,
@@ -33,13 +41,14 @@ struct OpenFile {
     view: View,
     overview: Overview,
     inspector: Inspector,
+    statistics: StatisticsView,
 }
 
 pub struct App {
     ctx: egui::Context,
     state: State,
     /// Kept when another file is opened.
-    mode: Mode,
+    page: Page,
     updater: Updater,
     check_at_start: bool,
 }
@@ -49,7 +58,7 @@ impl App {
         Self {
             ctx: ctx.clone(),
             state: State::Empty,
-            mode: Mode::Hex,
+            page: Page::File(Mode::Hex),
             updater: Updater::new(update::RELEASES),
             check_at_start: true,
         }
@@ -122,6 +131,7 @@ impl App {
                     view: View::new(),
                     overview: Overview::default(),
                     inspector: Inspector::default(),
+                    statistics: StatisticsView::default(),
                     session: Session::new(doc, input),
                 })),
                 Err(failure) => State::Failed(input, failure),
@@ -153,8 +163,7 @@ impl App {
         }
         match &mut self.state {
             State::Open(file) => {
-                file.view.mode = self.mode;
-                show_file(file, ui);
+                show_file(file, self.page, ui);
             }
             _ => self.show_message(ui),
         }
@@ -202,6 +211,10 @@ impl App {
                     theme_menu(ui);
                     if matches!(self.state, State::Open(_)) {
                         ui.separator();
+                        let hint = "What the data looks like, and how small it could be";
+                        ui.selectable_value(&mut self.page, Page::Statistics, "Statistics")
+                            .on_hover_text(hint);
+                        ui.separator();
                         for (mode, name, hint) in [
                             (Mode::List, "List", "One line for every element, with its meaning"),
                             (Mode::Bits, "Bits", "Every bit, in the order it is read"),
@@ -211,7 +224,8 @@ impl App {
                                 "Every byte; colours show which bits belong together",
                             ),
                         ] {
-                            ui.selectable_value(&mut self.mode, mode, name).on_hover_text(hint);
+                            ui.selectable_value(&mut self.page, Page::File(mode), name)
+                                .on_hover_text(hint);
                         }
                     }
                 });
@@ -305,8 +319,8 @@ impl eframe::App for App {
     }
 }
 
-fn show_file(file: &mut OpenFile, ui: &mut Ui) {
-    let OpenFile { session, tree, view, overview, inspector } = file;
+fn show_file(file: &mut OpenFile, page: Page, ui: &mut Ui) {
+    let OpenFile { session, tree, view, overview, inspector, statistics } = file;
     if ui.memory(|m| m.focused().is_none()) {
         let step = ui.input_mut(|input| {
             let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
@@ -332,7 +346,17 @@ fn show_file(file: &mut OpenFile, ui: &mut Ui) {
         inspector.show(ui, session);
     });
     let frame = egui::Frame::new().fill(theme::surface(ui.visuals()));
-    egui::CentralPanel::default().frame(frame).show(ui, |ui| view.show(ui, session));
+    match page {
+        Page::File(mode) => {
+            view.mode = mode;
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| view.show(ui, session));
+        }
+        Page::Statistics => {
+            egui::CentralPanel::default()
+                .frame(frame.inner_margin(12))
+                .show(ui, |ui| statistics.show(ui, session));
+        }
+    }
 }
 
 fn theme_menu(ui: &mut Ui) {
