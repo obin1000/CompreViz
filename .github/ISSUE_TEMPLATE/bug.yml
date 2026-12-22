@@ -1,0 +1,25 @@
+name: Something is wrong
+description: The app crashes, or shows a file incorrectly
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: Which file?
+      description: >-
+        Attach it if you can (in a ZIP file), or say how it was made. Everyone
+        can see it, so do not share anything private.
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      description: The version is in the Help menu.
+      placeholder: CompreViz 0.1.0 on Windows 11
+    validations:
+      required: true

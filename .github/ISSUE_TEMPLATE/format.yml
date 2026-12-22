@@ -1,0 +1,20 @@
+name: Support a format
+description: Ask for another compression format or container
+title: "Support "
+labels: [enhancement]
+body:
+  - type: input
+    id: format
+    attributes:
+      label: Which format?
+    validations:
+      required: true
+  - type: input
+    id: specification
+    attributes:
+      label: Where is it described?
+      placeholder: A link to the specification or the reference implementation
+  - type: textarea
+    id: use
+    attributes:
+      label: What do you want to see in such a file?
