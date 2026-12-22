@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use compreviz::App;
 use eframe::egui::{self, Key, Pos2, Theme, pos2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::NodeT;
 use egui_kittest::kittest::Queryable;
 
 const SAMPLE: &[u8] = include_bytes!("../../core/tests/fixtures/sample.txt");
@@ -96,6 +97,22 @@ impl Window {
         panic!("no copy near {pos:?}");
     }
 
+    fn wait_for(&mut self, text: &str) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while !self.shows(text) {
+            assert!(Instant::now() < give_up, "{text:?} did not appear");
+            self.settle();
+        }
+    }
+
+    fn wait_while(&mut self, text: &str) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while self.shows(text) {
+            assert!(Instant::now() < give_up, "still {text:?}");
+            self.settle();
+        }
+    }
+
     fn screenshot(&mut self, name: &str) {
         if let Some(folder) = std::env::var_os(SCREENSHOTS) {
             self.harness.remove_cursor();
@@ -148,6 +165,66 @@ fn selecting_in_the_binary_view_explains_a_copy() {
 }
 
 #[test]
+fn shows_statistics_of_the_file_and_its_parts() {
+    let mut data = GZIP.to_vec();
+    data.extend(GZIP);
+    let mut window = Window::open("two.gz", &data, Theme::Dark);
+    window.click_label("Statistics");
+    window.wait_while("Decompressing");
+    window.assert_shows("Whole file");
+    window.assert_shows("Order 1 model");
+    // Twice the sample, of 7,972 bytes.
+    window.assert_shows("15,944");
+    window.assert_shows("Copy distances");
+    window.screenshot("statistics");
+
+    window.click_label("Gzip member 2");
+    window.wait_while("Decompressing");
+    window.assert_shows("7,972");
+    assert!(!window.shows("15,944"));
+    window.click_label("Show the whole file");
+    window.wait_while("Decompressing");
+    window.assert_shows("15,944");
+}
+
+#[test]
+fn lists_repeated_phrases() {
+    let mut window = Window::open("sample.txt.gz", GZIP, Theme::Dark);
+    window.click_label("Dictionary");
+    window.wait_while("Decompressing");
+    window.assert_shows("659 copies repeat");
+    assert!(!window.shows("Preset dictionary"));
+    window.screenshot("phrases");
+    window.click_label("Most used");
+
+    let place = window.harness.query_all_by_role(egui::Role::Link);
+    let place =
+        place.filter_map(|link| link.accesskit_node().label()).find(|l| l.starts_with("0x"));
+    window.click_label(&place.expect("a link to the first use"));
+    window.assert_shows("How it is stored");
+    window.assert_shows("Distance code");
+}
+
+#[test]
+fn loads_a_preset_dictionary() {
+    let file = include_bytes!("../../core/tests/fixtures/python-dictionary.zlib");
+    let dictionary = include_bytes!("../../core/tests/fixtures/dictionary.txt");
+    let mut window = Window::open("sample.zlib", file, Theme::Dark);
+    window.click_label("Dictionary");
+    window.wait_while("Decompressing");
+    window.assert_shows("Its Adler-32 is");
+    window.assert_shows("is not known");
+
+    window.app().open_dictionary(b"something else".to_vec());
+    window.wait_for("not the right dictionary");
+
+    window.app().open_dictionary(dictionary.to_vec());
+    window.wait_for("The stronger the colour");
+    assert!(!window.shows("is not known"));
+    window.screenshot("dictionary");
+}
+
+#[test]
 fn shows_snappy_in_light_mode() {
     let data: Vec<u8> = SAMPLE.iter().copied().cycle().take(150_000).collect();
     let mut window = Window::open("sample.sz", &snappy(&data), Theme::Light);
@@ -158,6 +235,29 @@ fn shows_snappy_in_light_mode() {
     window.select_copy(pos2(700.0, 560.0));
     window.assert_shows("Element type");
     window.screenshot("snappy-light");
+}
+
+#[test]
+fn offers_newer_versions() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/latest", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let body = r#"{ "tag_name": "v99.0.0", "assets": [] }"#;
+            let _ =
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    let mut window = Window::open("sample.txt.gz", GZIP, Theme::Dark);
+    window.app().check_for_updates_at(&url);
+    window.harness.step();
+    window.wait_while("Checking for updates");
+    window.assert_shows("CompreViz 99.0.0 is available.");
+    window.screenshot("update");
+    window.click_label("Not now");
+    assert!(!window.shows("99.0.0"));
 }
 
 #[test]

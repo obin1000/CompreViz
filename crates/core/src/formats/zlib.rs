@@ -144,6 +144,11 @@ impl Codec for Zlib {
         deflate::element_fields(data, node, element)
     }
 
+    fn dictionary_id(&self, data: &[u8]) -> Option<u32> {
+        let has_dictionary = data.len() >= 6 && data[1] & HAS_DICTIONARY != 0;
+        has_dictionary.then(|| be_u32(data, 2))
+    }
+
     fn code_tables(&self, data: &[u8], node: &Node) -> Vec<CodeTable> {
         deflate::code_tables(data, node)
     }

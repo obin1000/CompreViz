@@ -75,6 +75,8 @@ pub(crate) struct Snapshot {
 /// Collects the structure while a format walks through the file.
 pub(crate) struct Builder<'a> {
     pub data: &'a [u8],
+    /// The preset dictionary, once it is known.
+    pub dictionary: Option<&'a [u8]>,
     /// Decompressed bytes produced so far.
     pub output: u64,
     pub snapshots: Vec<Snapshot>,
@@ -93,6 +95,7 @@ impl<'a> Builder<'a> {
     fn new(data: &'a [u8], control: &'a Control) -> Self {
         Self {
             data,
+            dictionary: None,
             output: 0,
             snapshots: Vec::new(),
             control,
@@ -298,6 +301,7 @@ struct PageCache {
 /// A compressed file and its structure.
 pub struct Document {
     data: Arc<[u8]>,
+    dictionary: Option<Arc<[u8]>>,
     parts: Parts,
     leaves: Vec<NodeId>,
     cache: Mutex<PageCache>,
@@ -325,10 +329,27 @@ impl Document {
             Some(format) => attempt(format)?,
             None => Self::detect(&data, file_name, attempt)?,
         };
+        Ok(Self::new(data, None, parts))
+    }
+
+    /// Analyses the same data with a preset dictionary.
+    pub(crate) fn parse_again(
+        &self,
+        dictionary: Arc<[u8]>,
+        control: &Control,
+    ) -> Result<Self, ParseError> {
+        let mut builder = Builder::new(&self.data, control);
+        builder.dictionary = Some(&dictionary);
+        let result = self.format().parse(&mut builder);
+        let parts = builder.finish(self.format(), result).ok_or(ParseError::Cancelled)?;
+        Ok(Self::new(self.data.clone(), Some(dictionary), parts))
+    }
+
+    fn new(data: Arc<[u8]>, dictionary: Option<Arc<[u8]>>, parts: Parts) -> Self {
         let leaves = (0..parts.nodes.len() as NodeId)
             .filter(|&id| parts.nodes[id as usize].subtree_end == id + 1)
             .collect();
-        Ok(Self { data, parts, leaves, cache: Mutex::default() })
+        Self { data, dictionary, parts, leaves, cache: Mutex::default() }
     }
 
     fn detect(
@@ -370,6 +391,11 @@ impl Document {
 
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// The preset dictionary, if it was loaded.
+    pub fn dictionary(&self) -> Option<&[u8]> {
+        self.dictionary.as_deref()
     }
 
     pub fn format(&self) -> &'static dyn Format {

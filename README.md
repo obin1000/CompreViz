@@ -22,6 +22,9 @@ originally came from (green).*
   the way back to the original literals
 - Read the stored bits of any symbol: Huffman code, extra bits, length, distance
 - See where the space goes: literals, copies and overhead, per file and block
+- Measure the data: entropy, minimum, maximum, spread and distribution of its
+  values, and how small simple models could make it
+- See which phrases the copies repeat, and how a preset dictionary is used
 - Inspect corrupt files up to the damage, with a list of problems
 - Open files of 100 MB and more
 
@@ -42,6 +45,14 @@ really are.
 
 ![A list of deflate literals and copies with their Huffman codes and extra bits](docs/list.png)
 
+### Statistics
+
+![Sizes according to two entropy models, a table with properties of the data, and histograms](docs/statistics.png)
+
+### Dictionary
+
+![A preset dictionary, coloured by how many copies use each byte, above a list of repeated phrases](docs/dictionary.png)
+
 ### Damaged files
 
 ![A gzip file with a wrong CRC-32, reported below the hex view](docs/damaged.png)
@@ -51,27 +62,43 @@ really are.
 | Format | Notes |
 |---|---|
 | Gzip | Several members, optional header fields, both checks verified |
-| Zlib | Preset dictionaries are recognised, but not loaded |
+| Zlib | With preset dictionaries, which you can load |
 | Raw deflate | Has no signature; detected if the whole file is valid |
 | Snappy, framed (`.sz`) | Checksums verified; a damaged chunk does not hide the next |
 | Snappy, raw | Has no signature; detected if the whole file is valid |
 
 If detection fails, or is wrong, the format can be chosen by hand.
 
-## Running
+## Installing
 
-There are no ready-made downloads yet. With [Rust](https://rustup.rs) installed:
+Download CompreViz from the
+[latest release](https://github.com/obin1000/CompreViz/releases/latest):
+
+| System | File |
+|---|---|
+| Windows (x86-64) | `compreviz-windows-x86_64.exe` |
+| Linux (x86-64) | `compreviz-linux-x86_64.tar.gz` |
+| macOS (Apple silicon) | `compreviz-macos-arm64.tar.gz` |
+
+It is a single file that needs no installation. The downloads are not signed,
+so Windows and macOS warn about them the first time.
+
+### Updates
+
+A downloaded CompreViz asks GitHub at every start whether there is a newer
+release, and offers to install it. Nothing is downloaded until you choose
+*Update*. The check can be turned off, or done by hand, in the *Help* menu. An
+app that you built yourself only checks when you ask, and never replaces itself.
+
+### Building it yourself
+
+With [Rust](https://rustup.rs) installed:
 
     git clone https://github.com/obin1000/CompreViz
     cd CompreViz
     cargo run --release -- FILE
 
 The file is optional: you can also drop one on the window.
-
-CompreViz is developed on Windows. It is meant to run on Linux and macOS too,
-but has not been tested there yet. Linux needs the
-usual development packages for windowed Rust programs, and a desktop portal for
-the file dialog.
 
 On Windows, a checkout with a very long path can make the linker fail with
 `LNK1104`. Set `CARGO_TARGET_DIR` to a short path to avoid it.
@@ -88,6 +115,12 @@ On Windows, a checkout with a very long path can make the linker fail with
 - Selecting a copy outlines the elements that produced the bytes it repeats.
   These can be copies too; *Trace back to the original literals* follows them
   all the way.
+- **Statistics** describes the values in the file or the selected part, and
+  compares its size with two models. *Order 0* codes every byte ideally by how
+  often it occurs, *order 1* by how often it follows the byte before it.
+- **Dictionary** lists the phrases that copies repeat. If a zlib file needs a
+  preset dictionary, load it there to decompress everything and to see which
+  parts of it are used.
 - Damaged files show everything up to the damage, with a list of problems.
 
 | Key | |
@@ -132,6 +165,17 @@ randomly damaged files. The interface tests run without a window; set
 
 `cargo run --release -p compreviz-core --example measure -- FILE` measures how
 long a file takes to analyse.
+
+## Releasing
+
+Raise `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and
+commit both. Then push a tag with the same version:
+
+    git tag v0.2.0
+    git push origin v0.2.0
+
+GitHub tests and builds the app on all systems and publishes the release.
+Existing apps offer it at their next start.
 
 ## Licence
 

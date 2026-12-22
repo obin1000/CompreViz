@@ -15,6 +15,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let mut app = compreviz::App::new(&cc.egui_ctx);
+            app.restore(cc.storage);
             if let Some(path) = std::env::args_os().nth(1) {
                 app.open_path(path.into(), None);
             }

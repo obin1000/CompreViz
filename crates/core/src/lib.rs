@@ -13,13 +13,17 @@
 
 mod bits;
 mod checksum;
+mod dictionary;
 mod document;
 pub mod formats;
 mod huffman;
 mod model;
 mod references;
+mod statistics;
 
+pub use dictionary::{DictionaryError, Phrase, Phrases};
 pub use document::{Control, Document, ParseError};
 pub use formats::{FORMATS, Format, Match, format_by_id};
 pub use model::*;
 pub use references::{Origins, Preview, Source};
+pub use statistics::{Analysis, Distribution};

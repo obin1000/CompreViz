@@ -38,6 +38,11 @@ pub(crate) mod sealed {
             Vec::new()
         }
 
+        /// The Adler-32 of the preset dictionary that the file needs.
+        fn dictionary_id(&self, _data: &[u8]) -> Option<u32> {
+            None
+        }
+
         fn recognize(&self, data: &[u8]) -> Match;
     }
 }

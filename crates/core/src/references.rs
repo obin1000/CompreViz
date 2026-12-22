@@ -305,10 +305,20 @@ impl Resolver<'_> {
             ElementKind::Copy { distance } => {
                 let source = element.output_start + offset % distance;
                 let history = self.doc.segment(at.segment).history_start;
-                source.checked_sub(distance).filter(|&next| next >= history).ok_or(None)
+                match source.checked_sub(distance) {
+                    Some(next) if next >= history => Ok(next),
+                    Some(_) => Err(None),
+                    None => Err(self.dictionary_byte(distance - source)),
+                }
             }
             ElementKind::End => unreachable!("produces no output"),
         }
+    }
+
+    /// The byte this far before the start of the output.
+    fn dictionary_byte(&self, before: u64) -> Option<u8> {
+        let dictionary = self.doc.dictionary()?;
+        dictionary.len().checked_sub(before as usize).map(|index| dictionary[index])
     }
 
     fn snapshot_byte(&self, pos: u64) -> Option<u8> {
