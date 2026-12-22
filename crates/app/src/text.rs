@@ -134,6 +134,22 @@ pub fn element(doc: &Document, element: &Element) -> String {
     }
 }
 
+/// Leaves out the start of a file name in `title` until it fits: the folders
+/// say less than the end.
+pub fn shorten_name(title: &str, name: &str, fits: impl Fn(&str) -> bool) -> String {
+    let Some(at) = title.find(name).filter(|_| name.contains(['/', '\\'])) else {
+        return title.to_owned();
+    };
+    if fits(title) {
+        return title.to_owned();
+    }
+    let (before, after) = (&title[..at], &title[at + name.len()..]);
+    let starts: Vec<usize> = name.char_indices().map(|(start, _)| start).skip(1).collect();
+    let shorten = |start: &usize| format!("{before}…{}{after}", &name[*start..]);
+    let first = starts.partition_point(|start| !fits(&shorten(start)));
+    starts.get(first).or(starts.last()).map_or(title.to_owned(), shorten)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +173,19 @@ mod tests {
     fn shows_bits_in_reading_order() {
         assert_eq!(bits(&[0b0000_0101, 1], BitRange::new(0, 9), 99), "101000001");
         assert_eq!(bits(&[0b0000_0101, 1], BitRange::new(0, 9), 3), "101…");
+    }
+
+    #[test]
+    fn shortens_names_at_the_start() {
+        let shorten = |title: &str, name: &str, max: usize| {
+            shorten_name(title, name, |text| text.chars().count() <= max)
+        };
+        let title = "Entry 1 · some/café/file.txt › Header";
+        assert_eq!(shorten(title, "some/café/file.txt", 50), title);
+        assert_eq!(shorten(title, "some/café/file.txt", 30), "Entry 1 · …é/file.txt › Header");
+        assert_eq!(shorten(title, "some/café/file.txt", 5), "Entry 1 · …t › Header");
+        assert_eq!(shorten("Block 1 · final", "final", 5), "Block 1 · final");
+        assert_eq!(shorten("Entry 1 · /", "/", 5), "Entry 1 · /");
+        assert_eq!(shorten("Header", "", 5), "Header");
     }
 }
