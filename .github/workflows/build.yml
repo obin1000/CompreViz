@@ -1,0 +1,136 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push makes the results of an older one uninteresting.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Version
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The app compares its own version with the tag to see if it is outdated.
+      - name: Compare the tag with Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has version $version"
+            exit 1
+          fi
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, runner: windows-latest, target: windows-x86_64 }
+          # Not the newest, so that the app also runs on somewhat older systems.
+          - { name: Linux, runner: ubuntu-24.04, target: linux-x86_64 }
+          - { name: macOS, runner: macos-latest, target: macos-arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install a virtual screen and a software renderer
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb imagemagick libxkbcommon-x11-0 libgl1-mesa-dri mesa-vulkan-drivers
+
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+        env:
+          # Lets the published app replace itself with newer versions.
+          COMPREVIZ_SELF_UPDATE: ${{ github.ref_type == 'tag' && '1' || '' }}
+
+      - name: Open a file in the real app
+        run: |
+          run=()
+          if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run --auto-servernum --server-args="-screen 0 1400x900x24"); fi
+          "${run[@]}" .github/launch.sh target/release/compreviz crates/core/tests/fixtures/gnu-gzip.gz launch.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: launch-${{ matrix.target }}
+          path: launch.png
+          if-no-files-found: ignore
+
+      # The app looks for these names when it updates itself; see update.rs.
+      # A tar file keeps the permission to execute, a plain download does not.
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/compreviz.exe "dist/compreviz-$TARGET.exe"
+          else
+            tar -czf "dist/compreviz-$TARGET.tar.gz" README.md LICENSE-* -C target/release compreviz
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compreviz-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [version, lint, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # A draft first, so that nobody is offered a release without its files.
+      - name: Publish the downloads
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'compreviz-*' --dir downloads
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --title "CompreViz ${GITHUB_REF_NAME#v}" downloads/*/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
