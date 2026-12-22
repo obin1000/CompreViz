@@ -110,8 +110,10 @@ On Windows, a checkout with a very long path can make the linker fail with
 - The **outline** on the left lists the parts of the file.
 - The **binary view** shows them as **hex**, as **bits**, or as a **list** with
   one line per element. Deflate is packed from the least significant bit up, so
-  its bits are written in that order. In hex, the left edge of a byte is its
-  first bit.
+  the bits view writes them in that order. Hex digits are written the usual way,
+  highest first, and the colours follow the digits. So a symbol that crosses
+  into another byte is in two places: on the left of the first byte, and on the
+  right of the next one. A line connects them when you select the symbol.
 - Selecting a copy outlines the elements that produced the bytes it repeats.
   These can be copies too; *Trace back to the original literals* follows them
   all the way.
