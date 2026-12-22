@@ -1,0 +1,93 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push makes the results of an older one uninteresting.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, runner: windows-latest, target: windows-x86_64 }
+          # Not the newest, so that the app also runs on somewhat older systems.
+          - { name: Linux, runner: ubuntu-24.04, target: linux-x86_64 }
+          - { name: macOS, runner: macos-latest, target: macos-arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install a virtual screen and a software renderer
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb imagemagick libxkbcommon-x11-0 libgl1-mesa-dri mesa-vulkan-drivers
+
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+
+      - name: Open a file in the real app
+        run: |
+          run=()
+          if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run --auto-servernum --server-args="-screen 0 1400x900x24"); fi
+          "${run[@]}" .github/launch.sh target/release/compreviz crates/core/tests/fixtures/gnu-gzip.gz launch.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: launch-${{ matrix.target }}
+          path: launch.png
+          if-no-files-found: ignore
+
+      # A tar file, because artifacts do not keep the permission to execute.
+      - name: Package
+        run: |
+          mkdir dist
+          cp README.md LICENSE-* dist/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/compreviz.exe dist/
+          else
+            cp target/release/compreviz dist/
+            tar -czf compreviz.tar.gz -C dist .
+            rm -r dist && mkdir dist && mv compreviz.tar.gz dist/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compreviz-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
