@@ -27,6 +27,29 @@ impl Adler32 {
     }
 }
 
+const CRC32C_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 == 1 { crc >> 1 ^ 0x82f6_3b78 } else { crc >> 1 };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// CRC-32C with the masking used by the Snappy framing format.
+pub(crate) fn masked_crc32c(data: &[u8]) -> u32 {
+    let crc =
+        !data.iter().fold(!0u32, |crc, &byte| CRC32C_TABLE[(crc as u8 ^ byte) as usize] ^ crc >> 8);
+    crc.rotate_right(15).wrapping_add(0xa282_ead8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,5 +59,11 @@ mod tests {
         let mut adler = Adler32::new();
         adler.update(b"Wikipedia");
         assert_eq!(adler.finish(), 0x11e6_0398);
+    }
+
+    #[test]
+    fn crc32c_known_value() {
+        let unmasked = masked_crc32c(b"123456789").wrapping_sub(0xa282_ead8).rotate_left(15);
+        assert_eq!(unmasked, 0xe306_9283);
     }
 }

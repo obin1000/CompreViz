@@ -3,6 +3,7 @@
 
 mod deflate;
 mod gzip;
+mod snappy;
 mod zlib;
 
 use crate::BitRange;
@@ -59,7 +60,8 @@ pub trait Format: sealed::Codec {
     fn extensions(&self) -> &'static [&'static str];
 }
 
-pub static FORMATS: &[&dyn Format] = &[&gzip::Gzip, &zlib::Zlib, &deflate::RawDeflate];
+pub static FORMATS: &[&dyn Format] =
+    &[&gzip::Gzip, &zlib::Zlib, &deflate::RawDeflate, &snappy::FramedSnappy, &snappy::RawSnappy];
 
 pub fn format_by_id(id: &str) -> Option<&'static dyn Format> {
     FORMATS.iter().copied().find(|f| f.id() == id)

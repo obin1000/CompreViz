@@ -106,6 +106,12 @@ pub(crate) enum Tag {
     /// `aux` is the bit offset of the block header.
     DeflateSymbols,
     DeflateStored,
+    SnappyChunkHeader,
+    SnappyChecksum,
+    SnappyPreamble,
+    SnappyElements,
+    /// Bytes stored as they are.
+    SnappyStored,
 }
 
 impl Node {
