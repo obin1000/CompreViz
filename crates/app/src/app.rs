@@ -3,9 +3,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use compreviz_core::{FORMATS, Format, Severity};
+use compreviz_core::{Document, FORMATS, Format, Severity};
 use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui};
 
+use crate::dictionary::{DictionaryView, Request};
 use crate::inspector::{Inspector, swatch};
 use crate::loading::{Failure, Input, Loading};
 use crate::overview::Overview;
@@ -26,6 +27,7 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 enum Page {
     File(Mode),
     Statistics,
+    Dictionary,
 }
 
 enum State {
@@ -42,6 +44,21 @@ struct OpenFile {
     overview: Overview,
     inspector: Inspector,
     statistics: StatisticsView,
+    dictionary: DictionaryView,
+}
+
+impl OpenFile {
+    fn new(doc: Document, input: Input) -> Box<Self> {
+        Box::new(Self {
+            tree: Tree::new(&doc),
+            view: View::new(),
+            overview: Overview::default(),
+            inspector: Inspector::default(),
+            statistics: StatisticsView::default(),
+            dictionary: DictionaryView::default(),
+            session: Session::new(doc, input),
+        })
+    }
 }
 
 pub struct App {
@@ -104,6 +121,13 @@ impl App {
         self.open(Input::Bytes(name.into(), data), None);
     }
 
+    /// Loads a preset dictionary for the open file.
+    pub fn open_dictionary(&mut self, data: Vec<u8>) {
+        if let State::Open(file) = &mut self.state {
+            file.dictionary.load(&self.ctx, &file.session, || Ok(data));
+        }
+    }
+
     pub fn is_loading(&self) -> bool {
         matches!(self.state, State::Loading(_))
     }
@@ -126,14 +150,7 @@ impl App {
         {
             let input = loading.input.clone();
             self.state = match result {
-                Ok(doc) => State::Open(Box::new(OpenFile {
-                    tree: Tree::new(&doc),
-                    view: View::new(),
-                    overview: Overview::default(),
-                    inspector: Inspector::default(),
-                    statistics: StatisticsView::default(),
-                    session: Session::new(doc, input),
-                })),
+                Ok(doc) => State::Open(OpenFile::new(doc, input)),
                 Err(failure) => State::Failed(input, failure),
             };
         }
@@ -162,9 +179,16 @@ impl App {
             self.restart(app);
         }
         match &mut self.state {
-            State::Open(file) => {
-                show_file(file, self.page, ui);
-            }
+            State::Open(file) => match show_file(file, self.page, ui) {
+                Some(Request::Go(bit)) => {
+                    self.page = Page::File(Mode::Hex);
+                    file.session.select_bit(bit, ui.ctx());
+                }
+                Some(Request::Replace(doc)) => {
+                    *file = OpenFile::new(*doc, file.session.input.clone());
+                }
+                None => {}
+            },
             _ => self.show_message(ui),
         }
     }
@@ -211,6 +235,9 @@ impl App {
                     theme_menu(ui);
                     if matches!(self.state, State::Open(_)) {
                         ui.separator();
+                        let hint = "What copies refer to";
+                        ui.selectable_value(&mut self.page, Page::Dictionary, "Dictionary")
+                            .on_hover_text(hint);
                         let hint = "What the data looks like, and how small it could be";
                         ui.selectable_value(&mut self.page, Page::Statistics, "Statistics")
                             .on_hover_text(hint);
@@ -319,8 +346,9 @@ impl eframe::App for App {
     }
 }
 
-fn show_file(file: &mut OpenFile, page: Page, ui: &mut Ui) {
-    let OpenFile { session, tree, view, overview, inspector, statistics } = file;
+fn show_file(file: &mut OpenFile, page: Page, ui: &mut Ui) -> Option<Request> {
+    let OpenFile { session, tree, view, overview, inspector, statistics, dictionary } = file;
+    let mut request = None;
     if ui.memory(|m| m.focused().is_none()) {
         let step = ui.input_mut(|input| {
             let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
@@ -356,7 +384,13 @@ fn show_file(file: &mut OpenFile, page: Page, ui: &mut Ui) {
                 .frame(frame.inner_margin(12))
                 .show(ui, |ui| statistics.show(ui, session));
         }
+        Page::Dictionary => {
+            egui::CentralPanel::default()
+                .frame(frame.inner_margin(12))
+                .show(ui, |ui| request = dictionary.show(ui, session));
+        }
     }
+    request
 }
 
 fn theme_menu(ui: &mut Ui) {

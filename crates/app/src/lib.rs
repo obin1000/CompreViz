@@ -3,6 +3,7 @@
 
 mod app;
 mod background;
+mod dictionary;
 mod inspector;
 mod loading;
 mod overview;

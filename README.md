@@ -24,6 +24,7 @@ originally came from (green).*
 - See where the space goes: literals, copies and overhead, per file and block
 - Measure the data: entropy, minimum, maximum, spread and distribution of its
   values, and how small simple models could make it
+- See which phrases the copies repeat, and how a preset dictionary is used
 - Inspect corrupt files up to the damage, with a list of problems
 - Open files of 100 MB and more
 
@@ -47,6 +48,10 @@ really are.
 ### Statistics
 
 ![Sizes according to two entropy models, a table with properties of the data, and histograms](docs/statistics.png)
+
+### Dictionary
+
+![A preset dictionary, coloured by how many copies use each byte, above a list of repeated phrases](docs/dictionary.png)
 
 ### Damaged files
 
@@ -113,6 +118,9 @@ On Windows, a checkout with a very long path can make the linker fail with
 - **Statistics** describes the values in the file or the selected part, and
   compares its size with two models. *Order 0* codes every byte ideally by how
   often it occurs, *order 1* by how often it follows the byte before it.
+- **Dictionary** lists the phrases that copies repeat. If a zlib file needs a
+  preset dictionary, load it there to decompress everything and to see which
+  parts of it are used.
 - Damaged files show everything up to the damage, with a list of problems.
 
 | Key | |

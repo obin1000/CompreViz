@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use compreviz::App;
 use eframe::egui::{self, Key, Pos2, Theme, pos2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::NodeT;
 use egui_kittest::kittest::Queryable;
 
 const SAMPLE: &[u8] = include_bytes!("../../core/tests/fixtures/sample.txt");
@@ -96,6 +97,14 @@ impl Window {
         panic!("no copy near {pos:?}");
     }
 
+    fn wait_for(&mut self, text: &str) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while !self.shows(text) {
+            assert!(Instant::now() < give_up, "{text:?} did not appear");
+            self.settle();
+        }
+    }
+
     fn wait_while(&mut self, text: &str) {
         let give_up = Instant::now() + Duration::from_secs(30);
         while self.shows(text) {
@@ -176,6 +185,43 @@ fn shows_statistics_of_the_file_and_its_parts() {
     window.click_label("Show the whole file");
     window.wait_while("Decompressing");
     window.assert_shows("15,944");
+}
+
+#[test]
+fn lists_repeated_phrases() {
+    let mut window = Window::open("sample.txt.gz", GZIP, Theme::Dark);
+    window.click_label("Dictionary");
+    window.wait_while("Decompressing");
+    window.assert_shows("659 copies repeat");
+    assert!(!window.shows("Preset dictionary"));
+    window.screenshot("phrases");
+    window.click_label("Most used");
+
+    let place = window.harness.query_all_by_role(egui::Role::Link);
+    let place =
+        place.filter_map(|link| link.accesskit_node().label()).find(|l| l.starts_with("0x"));
+    window.click_label(&place.expect("a link to the first use"));
+    window.assert_shows("How it is stored");
+    window.assert_shows("Distance code");
+}
+
+#[test]
+fn loads_a_preset_dictionary() {
+    let file = include_bytes!("../../core/tests/fixtures/python-dictionary.zlib");
+    let dictionary = include_bytes!("../../core/tests/fixtures/dictionary.txt");
+    let mut window = Window::open("sample.zlib", file, Theme::Dark);
+    window.click_label("Dictionary");
+    window.wait_while("Decompressing");
+    window.assert_shows("Its Adler-32 is");
+    window.assert_shows("is not known");
+
+    window.app().open_dictionary(b"something else".to_vec());
+    window.wait_for("not the right dictionary");
+
+    window.app().open_dictionary(dictionary.to_vec());
+    window.wait_for("The stronger the colour");
+    assert!(!window.shows("is not known"));
+    window.screenshot("dictionary");
 }
 
 #[test]
