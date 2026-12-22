@@ -1,0 +1,474 @@
+//! Checks the parsers against independent encoders and decoders.
+
+use std::io::{Read, Write};
+use std::sync::Arc;
+
+use compreviz_core::*;
+use flate2::Compression;
+
+const SAMPLE: &[u8] = include_bytes!("fixtures/sample.txt");
+
+fn open(data: &[u8], format: Option<&str>, name: &str) -> Result<Document, ParseError> {
+    let format = format.map(|id| format_by_id(id).expect("known format"));
+    Document::parse(data.into(), format, name, &Control::default())
+}
+
+/// Small deterministic generator, so failures can be reproduced.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+}
+
+/// Text-like data with short-range and long-range repetition.
+fn text(len: usize, seed: u64) -> Vec<u8> {
+    let mut random = Random(seed);
+    let mut out = Vec::new();
+    while out.len() < len {
+        match random.below(20) {
+            0 => out.extend(std::iter::repeat_n(b'-', random.below(600))),
+            1 => out.extend((0..random.below(40)).map(|_| random.next() as u8)),
+            2 if out.len() > 100 => {
+                let from = random.below(out.len() - 50);
+                out.extend_from_within(from..from + 50);
+            }
+            n => write!(out, "field{n}={} ", random.below(500)).unwrap(),
+        }
+    }
+    out.truncate(len);
+    out
+}
+
+fn noise(len: usize) -> Vec<u8> {
+    let mut random = Random(99);
+    (0..len).map(|_| random.next() as u8).collect()
+}
+
+/// Everything that must hold for any document, valid or corrupt.
+fn check_invariants(doc: &Document) {
+    // Leaves cover the file without gaps.
+    let mut at = 0;
+    for &id in doc.leaves() {
+        let node = doc.node(id);
+        assert_eq!(node.bits.start, at, "gap before {}", node.title());
+        at = node.bits.end;
+        assert_eq!(doc.path(id).last(), Some(&id));
+        if node.segment.is_none() && !node.bits.is_empty() {
+            let fields = doc.fields(id);
+            assert_eq!(fields.len(), node.field_count as usize, "{}", node.title());
+            check_fields(&fields, node.bits);
+        }
+    }
+    assert_eq!(at, doc.total_bits());
+
+    // Elements cover their segment without gaps, and the output too.
+    let mut output = 0;
+    for (id, segment) in doc.segments().iter().enumerate() {
+        assert_eq!(segment.output.start, output);
+        let mut bit = segment.bits.start;
+        let mut stats = Stats::default();
+        for index in 0..segment.element_count {
+            let at = ElementRef { segment: id as u32, index };
+            let element = doc.element(at);
+            assert_eq!((element.bits.start, element.output_start), (bit, output));
+            bit = element.bits.end;
+            output = element.output_end();
+            if index % 61 == 0 {
+                check_fields(&doc.element_fields(at), element.bits);
+                assert_eq!(doc.element_at_bit(element.bits.start), Some(at));
+                assert_eq!(doc.element_at_bit(element.bits.end - 1), Some(at));
+                if element.output_len > 0 {
+                    assert_eq!(doc.element_at_output(element.output_start), Some(at));
+                    assert_eq!(doc.element_at_output(element.output_end() - 1), Some(at));
+                }
+            }
+            match element.role() {
+                Role::Literal => stats.literals += 1,
+                Role::Copy => stats.copies += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(bit, segment.bits.end);
+        assert_eq!(output, segment.output.end);
+        assert_eq!((stats.literals, stats.copies), (segment.stats.literals, segment.stats.copies));
+    }
+    assert_eq!(output, doc.output_len());
+}
+
+fn check_fields(fields: &[Field], bits: BitRange) {
+    let mut at = bits.start;
+    for field in fields {
+        assert_eq!(field.bits.start, at, "gap before {}", field.name);
+        at = field.bits.end;
+    }
+    assert_eq!(at, bits.end);
+}
+
+/// The document is valid and stands for `expected`.
+fn check_contents(doc: &Document, expected: &[u8]) {
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    check_invariants(doc);
+    assert_eq!(doc.output_len(), expected.len() as u64);
+    let preview = doc.preview(0..expected.len() as u64, &|| true);
+    assert!(preview.iter().zip(expected).all(|(got, want)| *got == Some(*want)));
+
+    // Origins must be literals holding the right bytes.
+    let mut random = Random(5);
+    for _ in 0..50.min(expected.len()) {
+        let pos = random.below(expected.len());
+        let origins = doc.origins(pos as u64..pos as u64 + 1, &|| true);
+        assert!(!origins.incomplete && !origins.external);
+        let [origin] = origins.literals[..] else { panic!("one byte has one origin") };
+        let value = match doc.element(origin.element).kind {
+            ElementKind::LiteralByte(value) => value,
+            ElementKind::LiteralRun { .. } => doc.data()[origin.bits.first_byte() as usize],
+            other => panic!("{other:?} is not a literal"),
+        };
+        assert_eq!(value, expected[pos]);
+    }
+
+    // Direct sources hold the bytes that are copied.
+    for segment in 0..doc.segments().len() as u32 {
+        let count = doc.segment(segment).element_count;
+        for index in (0..count).step_by(97) {
+            let at = ElementRef { segment, index };
+            let element = doc.element(at);
+            let Some(range) = doc.copied_range(&element) else { continue };
+            let sources = doc.sources(at);
+            let first = doc.element(sources.first().unwrap().element);
+            let last = doc.element(sources.last().unwrap().element);
+            assert!(first.output_start <= range.start && range.start < first.output_end());
+            assert!(last.output_start < range.end && range.end <= last.output_end());
+        }
+    }
+}
+
+fn small_samples() -> Vec<Vec<u8>> {
+    vec![Vec::new(), b"a".to_vec(), SAMPLE.to_vec()]
+}
+
+fn run_sample() -> Vec<Vec<u8>> {
+    vec![vec![b'x'; 300_000]]
+}
+
+fn noise_sample() -> Vec<Vec<u8>> {
+    vec![noise(100_000)]
+}
+
+fn text_sample() -> Vec<Vec<u8>> {
+    vec![text(400_000, 1)]
+}
+
+fn gzip(data: &[u8], level: u32) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn raw_deflate(data: &[u8], level: u32) -> Vec<u8> {
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn framed_snappy(data: &[u8]) -> Vec<u8> {
+    let mut encoder = snap::write::FrameEncoder::new(Vec::new());
+    encoder.write_all(data).unwrap();
+    encoder.into_inner().unwrap()
+}
+
+fn check_deflate_family(samples: Vec<Vec<u8>>) {
+    for data in samples {
+        for level in [0, 1, 6, 9] {
+            let doc = open(&gzip(&data, level), None, "").unwrap();
+            assert_eq!(doc.format().id(), "gzip");
+            check_contents(&doc, &data);
+
+            let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Compression::new(level));
+            encoder.write_all(&data).unwrap();
+            let doc = open(&encoder.finish().unwrap(), None, "").unwrap();
+            assert_eq!(doc.format().id(), "zlib");
+            check_contents(&doc, &data);
+
+            let doc = open(&raw_deflate(&data, level), Some("deflate"), "").unwrap();
+            check_contents(&doc, &data);
+        }
+    }
+}
+
+fn check_snappy(samples: Vec<Vec<u8>>) {
+    for data in samples {
+        let raw = snap::raw::Encoder::new().compress_vec(&data).unwrap();
+        check_contents(&open(&raw, Some("snappy"), "").unwrap(), &data);
+        if !data.is_empty() {
+            let doc = open(&framed_snappy(&data), None, "").unwrap();
+            assert_eq!(doc.format().id(), "snappy-framed");
+            check_contents(&doc, &data);
+        }
+    }
+}
+
+/// One test per kind of data, so that they run in parallel.
+macro_rules! format_tests {
+    ($($module:ident: $samples:ident;)*) => {$(
+        mod $module {
+            #[test]
+            fn deflate_family() {
+                super::check_deflate_family(super::$samples());
+            }
+
+            #[test]
+            fn snappy() {
+                super::check_snappy(super::$samples());
+            }
+        }
+    )*};
+}
+
+format_tests! {
+    small: small_samples;
+    runs: run_sample;
+    noise_data: noise_sample;
+    text_data: text_sample;
+}
+
+#[test]
+fn other_encoders() {
+    let gz = open(include_bytes!("fixtures/gnu-gzip.gz"), None, "").unwrap();
+    check_contents(&gz, SAMPLE);
+    let header = gz.fields(gz.leaves()[0]);
+    assert!(header.iter().any(|f| f.name == "File name" && f.value == "sample.txt"));
+
+    let zlib = open(include_bytes!("fixtures/python-zlib.zlib"), None, "").unwrap();
+    check_contents(&zlib, SAMPLE);
+
+    let fixed = open(include_bytes!("fixtures/python-fixed.deflate"), None, "x.deflate").unwrap();
+    assert_eq!(fixed.format().id(), "deflate");
+    assert!(fixed.nodes().iter().any(|n| n.detail == "fixed Huffman, final"));
+    check_contents(&fixed, SAMPLE);
+}
+
+#[test]
+fn preset_dictionary_is_reported_as_external() {
+    let doc = open(include_bytes!("fixtures/python-dictionary.zlib"), None, "").unwrap();
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    check_invariants(&doc);
+    assert_eq!(doc.output_len(), SAMPLE.len() as u64);
+    let preview = doc.preview(0..SAMPLE.len() as u64, &|| true);
+    assert!(preview.iter().zip(SAMPLE).all(|(got, want)| got.is_none_or(|got| got == *want)));
+    assert!(preview.iter().any(Option::is_none));
+    assert!(doc.origins(0..SAMPLE.len() as u64, &|| true).external);
+}
+
+#[test]
+fn headerless_formats_are_detected() {
+    let data = text(50_000, 3);
+    assert_eq!(open(&raw_deflate(&data, 6), None, "").unwrap().format().id(), "deflate");
+    let raw = snap::raw::Encoder::new().compress_vec(&data).unwrap();
+    assert_eq!(open(&raw, None, "").unwrap().format().id(), "snappy");
+    for other in [&data[..], &noise(5000), b"", b"\x01"] {
+        assert_eq!(open(other, None, "").err(), Some(ParseError::Unrecognized));
+    }
+}
+
+#[test]
+fn several_gzip_members_and_trailing_data() {
+    let mut data = gzip(b"first first first", 6);
+    data.extend(gzip(b"second", 6));
+    let doc = open(&data, None, "").unwrap();
+    check_contents(&doc, b"first first firstsecond");
+    assert_eq!(doc.nodes().iter().filter(|n| n.label == "Gzip member").count(), 2);
+
+    data.extend(b"junk");
+    let doc = open(&data, None, "").unwrap();
+    check_invariants(&doc);
+    assert_eq!(doc.diagnostics().len(), 1);
+    assert_eq!(doc.diagnostics()[0].severity, Severity::Warning);
+}
+
+#[test]
+fn damage_is_located() {
+    // A checksum mismatch leaves the structure intact.
+    let mut data = gzip(SAMPLE, 6);
+    let crc_at = data.len() - 8;
+    data[crc_at] ^= 1;
+    let doc = open(&data, None, "").unwrap();
+    check_invariants(&doc);
+    assert_eq!(doc.diagnostics()[0].bit, crc_at as u64 * 8);
+
+    // Everything before a truncation is still described.
+    let data = gzip(SAMPLE, 6);
+    let doc = open(&data[..data.len() / 2], None, "").unwrap();
+    check_invariants(&doc);
+    assert_eq!(doc.diagnostics().len(), 1);
+    assert!(doc.output_len() > 1000);
+    let preview = doc.preview(0..doc.output_len(), &|| true);
+    assert!(preview.iter().zip(SAMPLE).all(|(got, want)| *got == Some(*want)));
+
+    // One bad Snappy chunk does not hide the ones after it.
+    let content = text(200_000, 8);
+    let mut data = framed_snappy(&content);
+    data[10 + 4 + 4 + 3] = 0xff;
+    let doc = open(&data, None, "").unwrap();
+    check_invariants(&doc);
+    assert!(!doc.diagnostics().is_empty());
+    let last = doc.nodes().iter().rfind(|n| n.depth == 0).unwrap();
+    assert_eq!(last.bits.end, doc.total_bits());
+    assert!(!last.output.is_empty());
+}
+
+/// Randomly damaged files must never panic, and must be accepted exactly when
+/// an independent decoder accepts them.
+#[test]
+fn damaged_files_agree_with_other_decoders() {
+    let mut random = Random(2024);
+    let sources: Vec<Vec<u8>> = vec![
+        SAMPLE[..3000].to_vec(),
+        text(2000, 4),
+        b"abcabcabcabc".to_vec(),
+        noise(300),
+        vec![b'z'; 5000],
+    ];
+    let (mut accepted, mut rejected) = (0, 0);
+    for round in 0..6000 {
+        let source = &sources[round % sources.len()];
+        let is_deflate = random.below(2) == 0;
+        let mut data = if is_deflate {
+            raw_deflate(source, [0, 1, 6, 9][random.below(4)])
+        } else {
+            snap::raw::Encoder::new().compress_vec(source).unwrap()
+        };
+        for _ in 0..random.below(4) {
+            let at = random.below(data.len());
+            // Damage headers more often; that is where the rules are.
+            let at = if random.below(2) == 0 { at % 80.min(data.len()) } else { at };
+            data[at] ^= 1 << random.below(8);
+        }
+        if random.below(8) == 0 {
+            data.truncate(random.below(data.len()).max(1));
+        }
+
+        let expected = if is_deflate {
+            let mut out = Vec::new();
+            flate2::read::DeflateDecoder::new(&data[..]).read_to_end(&mut out).ok().map(|_| out)
+        } else {
+            snap::raw::Decoder::new().decompress_vec(&data).ok()
+        };
+        let id = if is_deflate { "deflate" } else { "snappy" };
+        let doc = open(&data, Some(id), "").unwrap();
+        check_invariants(&doc);
+        let ok = doc.diagnostics().iter().all(|d| d.severity == Severity::Warning);
+        assert_eq!(ok, expected.is_some(), "round {round} ({id}): {:?}", doc.diagnostics());
+        if let Some(expected) = expected {
+            accepted += 1;
+            let preview = doc.preview(0..doc.output_len(), &|| true);
+            assert_eq!(preview, expected.iter().map(|&b| Some(b)).collect::<Vec<_>>());
+        } else {
+            rejected += 1;
+        }
+    }
+    assert!(accepted > 500 && rejected > 500, "{accepted} accepted, {rejected} rejected");
+}
+
+/// Containers add checks of their own; here only the invariants matter.
+#[test]
+fn damaged_containers_do_not_panic() {
+    let mut random = Random(77);
+    let content = text(150_000, 6);
+    let files = [
+        gzip(SAMPLE, 6),
+        include_bytes!("fixtures/python-dictionary.zlib").to_vec(),
+        framed_snappy(&content[..70_000]),
+    ];
+    for round in 0..1500 {
+        let mut data = files[round % files.len()].clone();
+        for _ in 0..1 + random.below(3) {
+            let at = random.below(data.len());
+            let at = if random.below(2) == 0 { at % 40 } else { at };
+            data[at] = random.next() as u8;
+        }
+        data.truncate(data.len() - random.below(data.len()) * random.below(2));
+        if data.is_empty() {
+            continue;
+        }
+        for &format in FORMATS {
+            let doc = open(&data, Some(format.id()), "").unwrap();
+            check_invariants(&doc);
+            doc.preview(0..doc.output_len().min(2000), &|| true);
+        }
+    }
+}
+
+#[test]
+fn output_far_into_a_large_file() {
+    let content = text(5_000_000, 12);
+    let doc = open(&gzip(&content, 6), None, "").unwrap();
+    assert!(doc.diagnostics().is_empty());
+    let at = content.len() - 500;
+    let preview = doc.preview(at as u64..content.len() as u64, &|| true);
+    assert!(preview.iter().zip(&content[at..]).all(|(got, want)| *got == Some(*want)));
+}
+
+/// Compares tracing with the obvious way: one byte and one copy at a time.
+#[test]
+fn origins_match_a_plain_walk() {
+    let mut random = Random(31);
+    let files = [
+        gzip(&text(60_000, 21), 6),
+        gzip(&[b"ab".repeat(3000), text(3000, 22), vec![b'q'; 3000]].concat(), 9),
+        snap::raw::Encoder::new().compress_vec(&text(60_000, 23)).unwrap(),
+        include_bytes!("fixtures/python-dictionary.zlib").to_vec(),
+    ];
+    for file in files {
+        let doc = open(&file, None, "").unwrap();
+        for _ in 0..300 {
+            let start = random.below(doc.output_len() as usize) as u64;
+            let end = (start + 1 + random.below(258) as u64).min(doc.output_len());
+            let mut elements = std::collections::BTreeSet::new();
+            let (mut longest, mut external) = (0, false);
+            for mut pos in start..end {
+                let mut copies = 0;
+                loop {
+                    let at = doc.element_at_output(pos).unwrap();
+                    let element = doc.element(at);
+                    let ElementKind::Copy { distance } = element.kind else {
+                        elements.insert(at);
+                        longest = longest.max(copies);
+                        break;
+                    };
+                    let source = element.output_start + (pos - element.output_start) % distance;
+                    copies += 1;
+                    match source.checked_sub(distance) {
+                        Some(next) => pos = next,
+                        None => {
+                            external = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let origins = doc.origins(start..end, &|| true);
+            let mut found: Vec<_> = origins.literals.iter().map(|s| s.element).collect();
+            found.dedup();
+            assert_eq!(found, elements.into_iter().collect::<Vec<_>>());
+            assert_eq!((origins.longest_chain, origins.external), (longest, external));
+        }
+    }
+}
+
+#[test]
+fn cancelling_stops() {
+    let control = Control::default();
+    control.cancel();
+    let result = Document::parse(Arc::from(gzip(SAMPLE, 6)), None, "", &control);
+    assert_eq!(result.err(), Some(ParseError::Cancelled));
+}
