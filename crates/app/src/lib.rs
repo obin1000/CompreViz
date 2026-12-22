@@ -9,6 +9,7 @@ mod session;
 mod text;
 mod theme;
 mod tree;
+mod update;
 mod view;
 
 pub use app::App;

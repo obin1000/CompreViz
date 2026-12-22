@@ -11,8 +11,12 @@ use crate::loading::{Failure, Input, Loading};
 use crate::overview::Overview;
 use crate::session::Session;
 use crate::tree::Tree;
+use crate::update::{self, Updater};
 use crate::view::{Mode, View};
 use crate::{NAME, text, theme};
+
+/// The name under which the setting is stored.
+const CHECK_AT_START: &str = "check_for_updates_at_start";
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 
@@ -36,11 +40,49 @@ pub struct App {
     state: State,
     /// Kept when another file is opened.
     mode: Mode,
+    updater: Updater,
+    check_at_start: bool,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
-        Self { ctx: ctx.clone(), state: State::Empty, mode: Mode::Hex }
+        Self {
+            ctx: ctx.clone(),
+            state: State::Empty,
+            mode: Mode::Hex,
+            updater: Updater::new(update::RELEASES),
+            check_at_start: true,
+        }
+    }
+
+    /// Applies the settings of the last time. Checks for updates if the user
+    /// did not turn that off, and this app was not built by hand.
+    pub fn restore(&mut self, storage: Option<&dyn eframe::Storage>) {
+        if let Some(check) = storage.and_then(|it| eframe::get_value(it, CHECK_AT_START)) {
+            self.check_at_start = check;
+        }
+        if self.check_at_start && update::CAN_INSTALL {
+            self.updater.check(false, &self.ctx);
+        }
+    }
+
+    /// Checks for updates somewhere else than on GitHub.
+    pub fn check_for_updates_at(&mut self, url: &str) {
+        self.updater = Updater::new(url);
+        self.updater.check(true, &self.ctx);
+    }
+
+    /// Starts a new process with the same file, and closes this one.
+    fn restart(&mut self, app: PathBuf) {
+        let mut command = std::process::Command::new(app);
+        if let State::Open(file) = &self.state
+            && let Input::Path(path) = &file.session.input
+        {
+            command.arg(path);
+        }
+        if command.spawn().is_ok() {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     /// Opens a file, detecting its format unless one is given.
@@ -106,6 +148,9 @@ impl App {
         if let Some((input, format)) = reopen {
             self.open(input, format);
         }
+        if let Some(app) = self.updater.show(ui) {
+            self.restart(app);
+        }
         match &mut self.state {
             State::Open(file) => {
                 file.view.mode = self.mode;
@@ -153,6 +198,7 @@ impl App {
                     ));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.help_menu(ui);
                     theme_menu(ui);
                     if matches!(self.state, State::Open(_)) {
                         ui.separator();
@@ -173,6 +219,20 @@ impl App {
             ui.add_space(2.0);
         });
         reopen
+    }
+
+    fn help_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Help", |ui| {
+            ui.weak(format!("{NAME} {}", update::VERSION));
+            if ui.button("Check for updates").clicked() {
+                self.updater.check(true, ui.ctx());
+            }
+            if update::CAN_INSTALL {
+                ui.checkbox(&mut self.check_at_start, "Check at every start");
+            }
+            ui.separator();
+            ui.hyperlink_to("Website", update::WEBSITE);
+        });
     }
 
     /// Fills the window when there is no file to show.
@@ -238,6 +298,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, CHECK_AT_START, &self.check_at_start);
     }
 }
 

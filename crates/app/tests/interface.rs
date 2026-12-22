@@ -161,6 +161,33 @@ fn shows_snappy_in_light_mode() {
 }
 
 #[test]
+fn offers_newer_versions() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/latest", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let body = r#"{ "tag_name": "v99.0.0", "assets": [] }"#;
+            let _ =
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    let mut window = Window::open("sample.txt.gz", GZIP, Theme::Dark);
+    window.app().check_for_updates_at(&url);
+    window.harness.step();
+    let give_up = Instant::now() + Duration::from_secs(30);
+    while window.shows("Checking for updates") {
+        assert!(Instant::now() < give_up, "still checking");
+        window.settle();
+    }
+    window.assert_shows("CompreViz 99.0.0 is available.");
+    window.screenshot("update");
+    window.click_label("Not now");
+    assert!(!window.shows("99.0.0"));
+}
+
+#[test]
 fn rests_when_nothing_happens() {
     let mut window = Window::open("sample.txt.gz", GZIP, Theme::Dark);
     window.click(pos2(560.0, 420.0));
