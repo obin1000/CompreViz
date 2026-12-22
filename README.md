@@ -62,7 +62,7 @@ really are.
 | Format | Notes |
 |---|---|
 | Gzip | Several members, optional header fields, both checks verified |
-| Zlib | Preset dictionaries are recognised, but not loaded |
+| Zlib | With preset dictionaries, which you can load |
 | Raw deflate | Has no signature; detected if the whole file is valid |
 | Snappy, framed (`.sz`) | Checksums verified; a damaged chunk does not hide the next |
 | Snappy, raw | Has no signature; detected if the whole file is valid |
