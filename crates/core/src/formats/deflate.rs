@@ -366,7 +366,10 @@ pub(super) fn parse_stream(
 ) -> Result<(u64, Option<u32>), Stop> {
     let stream_start = b.output;
     let mut snapshots = Snapshots { taken: std::mem::take(&mut b.snapshots), spacing: 0 };
-    let mut window = Window { bytes: Vec::new(), hashed: 0, checksum, is_known: true };
+    // Copies cannot reach any further back into a dictionary.
+    let dictionary = b.dictionary.filter(|_| has_dictionary).unwrap_or_default();
+    let bytes = dictionary[dictionary.len().saturating_sub(WINDOW)..].to_vec();
+    let mut window = Window { hashed: bytes.len(), bytes, checksum, is_known: true };
     let result = parse_blocks(b, start, stream_start, has_dictionary, &mut window, &mut snapshots);
     b.snapshots = snapshots.taken;
     Ok((result?, window.finish()))
@@ -381,6 +384,8 @@ fn parse_blocks(
     snapshots: &mut Snapshots,
 ) -> Result<u64, Stop> {
     let mut r = BitReader::new(b.data, start);
+    let before = window.bytes.len() as u64;
+    let is_unlimited = has_dictionary && b.dictionary.is_none();
     for ordinal in 1.. {
         let header_at = r.pos();
         let mut kind = 3;
@@ -430,12 +435,12 @@ fn parse_blocks(
                     match element.kind {
                         ElementKind::LiteralByte(byte) => window.literal(byte),
                         ElementKind::Copy { distance } => {
-                            let available = element.output_start - stream_start;
-                            if distance > available && !has_dictionary {
+                            let available = element.output_start - stream_start + before;
+                            if distance > available && !is_unlimited {
                                 return Err(Stop::corrupt(
                                     element.bits.start,
                                     format!(
-                                        "Copies from {distance} bytes back, but only {available} bytes have been produced."
+                                        "Copies from {distance} bytes back, but only {available} bytes are available."
                                     ),
                                 ));
                             }
