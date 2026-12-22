@@ -121,14 +121,25 @@ impl Tree {
                 );
                 let label =
                     Rect::from_min_max(pos2(x, rect.top()), pos2(size.left() - 6.0, rect.bottom()));
-                ui.painter().with_clip_rect(label.intersect(ui.clip_rect())).text(
+                let font = FontId::proportional(13.0);
+                let width = |text: &str| {
+                    ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x
+                };
+                let shown = text::shorten_name(&title, &node.detail, |t| width(t) <= label.width());
+                let drawn = ui.painter().with_clip_rect(label.intersect(ui.clip_rect())).text(
                     label.left_center(),
                     Align2::LEFT_CENTER,
-                    &title,
-                    FontId::proportional(13.0),
+                    &shown,
+                    font,
                     color,
                 );
 
+                // Names of files in an archive can be long.
+                let response = if shown != title || drawn.right() > label.right() {
+                    response.on_hover_text(&title)
+                } else {
+                    response
+                };
                 if response.clicked() {
                     let on_arrow =
                         response.interact_pointer_pos().is_some_and(|p| arrow.contains(p));

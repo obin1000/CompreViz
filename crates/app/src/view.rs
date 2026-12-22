@@ -406,9 +406,18 @@ impl Frame<'_> {
         let swatch = Rect::from_center_size(rect.left_center() + vec2(10.0, 0.0), vec2(8.0, 8.0));
         self.painter.rect_filled(swatch, 2, theme::role(node.role, &self.visuals));
 
-        let path: Vec<_> = self.doc.path(id).iter().map(|&id| self.doc.node(id).title()).collect();
-        let title = path.join("  ›  ");
+        let path = self.doc.path(id);
+        let titles: Vec<_> = path.iter().map(|&id| self.doc.node(id).title()).collect();
         let font = FontId::proportional(13.0);
+        let width = |text: &str| {
+            let color = self.visuals.strong_text_color();
+            self.painter.layout_no_wrap(text.to_owned(), font.clone(), color).size().x
+        };
+        // Leave some space for the size on the right.
+        let available = rect.width() - 22.0 - 80.0;
+        let title = titles.join("  ›  ");
+        let name = &self.doc.node(path[0]).detail;
+        let title = text::shorten_name(&title, name, |text| width(text) <= available);
         let middle = rect.center().y;
         let title = self.painter.text(
             pos2(rect.left() + 22.0, middle),

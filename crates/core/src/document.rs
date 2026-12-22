@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
@@ -87,6 +88,8 @@ pub(crate) struct Builder<'a> {
     diagnostics: Vec<Diagnostic>,
     errors: usize,
     open: Vec<NodeId>,
+    /// Where the output of each file in an archive starts.
+    files: Vec<u64>,
     /// End of the last leaf. Leaves cover the file without gaps.
     covered: u64,
 }
@@ -105,12 +108,35 @@ impl<'a> Builder<'a> {
             diagnostics: Vec::new(),
             errors: 0,
             open: Vec::new(),
+            files: Vec::new(),
             covered: 0,
         }
     }
 
     pub fn total_bits(&self) -> u64 {
         self.data.len() as u64 * 8
+    }
+
+    /// The end of the last leaf.
+    pub fn position(&self) -> u64 {
+        self.covered
+    }
+
+    /// How many nodes are open.
+    pub fn depth(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Closes nodes until only `depth` are open.
+    pub fn close_to(&mut self, depth: usize) {
+        while self.open.len() > depth {
+            self.close();
+        }
+    }
+
+    /// The output that follows belongs to another file than before.
+    pub fn start_file(&mut self) {
+        self.files.push(self.output);
     }
 
     pub fn diagnose(&mut self, severity: Severity, bit: u64, message: impl Into<String>) {
@@ -129,7 +155,7 @@ impl<'a> Builder<'a> {
         self.nodes.push(Node {
             label,
             ordinal: None,
-            detail: "",
+            detail: Cow::Borrowed(""),
             role,
             bits,
             output: self.output..self.output,
@@ -148,7 +174,7 @@ impl<'a> Builder<'a> {
         &mut self,
         label: &'static str,
         ordinal: Option<u32>,
-        detail: &'static str,
+        detail: impl Into<Cow<'static, str>>,
     ) -> Result<NodeId, Stop> {
         if self.nodes.len() >= MAX_NODES {
             return Err(Stop::TooManyNodes);
@@ -160,7 +186,7 @@ impl<'a> Builder<'a> {
         let at = BitRange::new(self.covered, self.covered);
         let id = self.push(label, Tag::Container, Role::Framing, at);
         self.nodes[id as usize].ordinal = ordinal;
-        self.nodes[id as usize].detail = detail;
+        self.nodes[id as usize].detail = detail.into();
         self.open.push(id);
         Ok(id)
     }
@@ -264,9 +290,7 @@ impl<'a> Builder<'a> {
                 );
             }
         }
-        while !self.open.is_empty() {
-            self.close();
-        }
+        self.close_to(0);
         self.leaf(label, Tag::Opaque, Role::Error, self.total_bits(), 1);
         Some(Parts {
             format,
@@ -275,6 +299,7 @@ impl<'a> Builder<'a> {
             pages: self.pages,
             snapshots: self.snapshots,
             diagnostics: self.diagnostics,
+            files: self.files,
             output_len: self.output,
         })
     }
@@ -287,6 +312,7 @@ struct Parts {
     pages: Vec<PageStart>,
     snapshots: Vec<Snapshot>,
     diagnostics: Vec<Diagnostic>,
+    files: Vec<u64>,
     output_len: u64,
 }
 
@@ -408,6 +434,14 @@ impl Document {
 
     pub fn output_len(&self) -> u64 {
         self.parts.output_len
+    }
+
+    /// Where the file that `output` belongs to starts in the output. An
+    /// archive holds several; other formats produce one.
+    pub fn file_start(&self, output: u64) -> u64 {
+        let files = &self.parts.files;
+        let after = files.partition_point(|&start| start <= output);
+        after.checked_sub(1).map_or(0, |index| files[index])
     }
 
     pub fn nodes(&self) -> &[Node] {
