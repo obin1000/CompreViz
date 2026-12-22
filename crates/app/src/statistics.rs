@@ -80,7 +80,7 @@ impl StatisticsView {
     }
 }
 
-fn section(ui: &mut Ui, title: &str, explanation: &str) {
+pub fn section(ui: &mut Ui, title: &str, explanation: &str) {
     ui.add_space(14.0);
     ui.label(RichText::new(title).strong());
     ui.weak(explanation);

@@ -567,3 +567,121 @@ fn statistics_of_unusual_files() {
     let doc = open(&gzip(SAMPLE, 6), None, "").unwrap();
     assert!(doc.analyse(None, &|| false).is_none());
 }
+
+const DICTIONARY: &[u8] = include_bytes!("fixtures/dictionary.txt");
+const ADLER: u32 = 0x2dbd353d;
+
+#[test]
+fn preset_dictionary_can_be_loaded() {
+    let doc = open(include_bytes!("fixtures/python-dictionary.zlib"), None, "").unwrap();
+    // According to Python.
+    assert_eq!(doc.needed_dictionary(), Some(ADLER));
+    let control = Control::default();
+    let wrong = doc.with_dictionary(DICTIONARY[1..].into(), &control).err();
+    assert!(matches!(wrong, Some(DictionaryError::Wrong { expected: ADLER, .. })), "{wrong:?}");
+    let missing = doc.phrases(None, 1000, &|| true).unwrap();
+    assert!(missing.unknown > 0 && missing.dictionary_uses.is_empty());
+
+    let doc = doc.with_dictionary(DICTIONARY.into(), &control).unwrap();
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    check_invariants(&doc);
+    let expected: Vec<_> = SAMPLE.iter().map(|&b| Some(b)).collect();
+    assert_eq!(doc.preview(0..SAMPLE.len() as u64, &|| true), expected);
+    check_analysis(&doc.analyse(None, &|| true).unwrap(), SAMPLE);
+    let phrases = doc.phrases(None, 1000, &|| true).unwrap();
+    assert_eq!(phrases.unknown, 0);
+    assert_eq!(phrases.dictionary_uses, dictionary_uses(&doc));
+    assert!(phrases.dictionary_uses.iter().any(|&uses| uses > 0));
+
+    let doc = open(&gzip(SAMPLE, 6), None, "").unwrap();
+    let error = doc.with_dictionary(DICTIONARY.into(), &control).err();
+    assert_eq!(error, Some(DictionaryError::NotNeeded));
+}
+
+/// Counts one copied byte at a time how the dictionary is used.
+fn dictionary_uses(doc: &Document) -> Vec<u32> {
+    let len = doc.dictionary().unwrap().len();
+    let mut uses = vec![0; len];
+    for (segment, about) in doc.segments().iter().enumerate() {
+        for index in 0..about.element_count {
+            let element = doc.element(ElementRef { segment: segment as u32, index });
+            let ElementKind::Copy { distance } = element.kind else { continue };
+            for i in 0..element.output_len.min(distance) {
+                let pos = (len as u64 + element.output_start + i) as i64 - distance as i64;
+                if pos < len as i64 {
+                    uses[pos as usize] += 1;
+                }
+            }
+        }
+    }
+    uses
+}
+
+/// Only the last 32 KiB of a dictionary can be reached.
+#[test]
+fn large_preset_dictionary() {
+    let dictionary = noise(100_000);
+    let content = [&dictionary[70_000..90_000], &text(50_000, 9), &dictionary[95_000..]].concat();
+    let mut encoder = flate2::Compress::new(Compression::new(9), true);
+    encoder.set_dictionary(&dictionary).unwrap();
+    let mut file = Vec::with_capacity(200_000);
+    let status = encoder.compress_vec(&content, &mut file, flate2::FlushCompress::Finish).unwrap();
+    assert_eq!(status, flate2::Status::StreamEnd);
+    assert!(file.len() < 40_000, "the dictionary is used");
+
+    let doc = open(&file, Some("zlib"), "").unwrap();
+    let doc = doc.with_dictionary(dictionary.into(), &Control::default()).unwrap();
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let expected: Vec<_> = content.iter().map(|&b| Some(b)).collect();
+    assert_eq!(doc.preview(0..content.len() as u64, &|| true), expected);
+    let phrases = doc.phrases(None, 1000, &|| true).unwrap();
+    assert_eq!(phrases.dictionary_uses, dictionary_uses(&doc));
+}
+
+#[test]
+fn phrases_match_plain_counts() {
+    let content = text(300_000, 51);
+    let two = [gzip(&content, 6), gzip(&content[..90_000], 9)].concat();
+    for (file, content) in [
+        (two, [&content[..], &content[..90_000]].concat()),
+        (framed_snappy(&content), content.clone()),
+    ] {
+        let doc = open(&file, None, "").unwrap();
+        let last = doc.nodes().iter().rposition(|n| n.depth == 0 && !n.output.is_empty());
+        for node in [None, last.map(|id| id as NodeId)] {
+            let mut counts = std::collections::HashMap::new();
+            let mut copies = 0;
+            for (segment, about) in doc.segments().iter().enumerate() {
+                let id = node.unwrap_or(0);
+                if node.is_some() && !(id..doc.node(id).subtree_end).contains(&about.node) {
+                    continue;
+                }
+                for index in 0..about.element_count {
+                    let element = doc.element(ElementRef { segment: segment as u32, index });
+                    if element.role() == Role::Copy {
+                        let output = element.output_start as usize..element.output_end() as usize;
+                        let entry =
+                            counts.entry(&content[output]).or_insert((0, element.bits.start));
+                        entry.0 += 1;
+                        copies += 1;
+                    }
+                }
+            }
+            let phrases = doc.phrases(node, usize::MAX, &|| true).unwrap();
+            assert!(!phrases.is_approximate);
+            assert_eq!((phrases.copies, phrases.unknown), (copies, 0));
+            assert_eq!(phrases.distinct, counts.len() as u64);
+            for list in [&phrases.by_output, &phrases.by_uses] {
+                assert_eq!(list.len(), counts.len());
+                for phrase in list {
+                    assert_eq!(counts[&phrase.bytes[..]], (phrase.uses, phrase.first));
+                }
+            }
+            assert!(phrases.by_output.is_sorted_by(|a, b| a.output() >= b.output()));
+            assert!(phrases.by_uses.is_sorted_by(|a, b| a.uses >= b.uses));
+            assert_eq!(doc.phrases(node, 5, &|| true).unwrap().by_uses, phrases.by_uses[..5]);
+        }
+    }
+    let doc = open(&gzip(SAMPLE, 6), None, "").unwrap();
+    assert!(doc.phrases(None, 5, &|| false).is_none());
+}
