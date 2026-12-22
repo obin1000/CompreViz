@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// A half-open range of bit offsets into the file.
@@ -74,8 +75,8 @@ pub struct Node {
     pub label: &'static str,
     /// For repeated parts, the 1-based position in the file.
     pub ordinal: Option<u32>,
-    /// A short qualifier, such as the block type.
-    pub detail: &'static str,
+    /// A short qualifier, such as the block type or the name of a file.
+    pub detail: Cow<'static, str>,
     pub role: Role,
     pub bits: BitRange,
     /// The part of the decompressed output this node produces.
@@ -112,6 +113,12 @@ pub(crate) enum Tag {
     SnappyElements,
     /// Bytes stored as they are.
     SnappyStored,
+    ZipLocal,
+    ZipDescriptor,
+    ZipCentral,
+    ZipEnd64,
+    ZipLocator64,
+    ZipEnd,
 }
 
 impl Node {
@@ -122,7 +129,7 @@ impl Node {
         }
         if !self.detail.is_empty() {
             title.push_str(" · ");
-            title.push_str(self.detail);
+            title.push_str(&self.detail);
         }
         title
     }

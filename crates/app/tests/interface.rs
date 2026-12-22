@@ -225,6 +225,22 @@ fn loads_a_preset_dictionary() {
 }
 
 #[test]
+fn looks_inside_a_zip_file() {
+    let file = include_bytes!("../../core/tests/fixtures/tar.zip");
+    let mut window = Window::open("tar.zip", file, Theme::Dark);
+    window.assert_shows("ZIP");
+    window.assert_shows("Entry 3 · sample.txt");
+    window.assert_shows("Central directory");
+    window.click_label("Entry 4 · map/café.txt");
+    window.assert_shows("145 B at 0");
+    window.screenshot("zip");
+    // The end of the entry before it.
+    window.press(Key::ArrowLeft);
+    window.assert_shows("Uncompressed size");
+    window.assert_shows("7972 bytes");
+}
+
+#[test]
 fn shows_snappy_in_light_mode() {
     let data: Vec<u8> = SAMPLE.iter().copied().cycle().take(150_000).collect();
     let mut window = Window::open("sample.sz", &snappy(&data), Theme::Light);

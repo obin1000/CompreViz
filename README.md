@@ -1,9 +1,9 @@
 # CompreViz: a visualizer for compressed files
 
-CompreViz is a desktop app that shows how **gzip, zlib, deflate and Snappy**
-files are structured on disk: the blocks, the Huffman tables, every literal and
-every LZ77 copy, and what each copy refers to. Think of it as a hex viewer that
-understands compression.
+CompreViz is a desktop app that shows how **ZIP, gzip, zlib, deflate and
+Snappy** files are structured on disk: the blocks, the Huffman tables, every
+literal and every LZ77 copy, and what each copy refers to. Think of it as a hex
+viewer that understands compression.
 
 It shows the compressed file itself, not the decompressed contents. It is meant
 for people who write encoders and decoders, debug corrupt files, or want to
@@ -29,6 +29,10 @@ originally came from (green).*
 - Open files of 100 MB and more
 
 ## Screenshots
+
+### Inside a ZIP file
+
+![A ZIP file with its entries, their headers and deflate blocks, and the central directory](docs/zip.png)
 
 ### Snappy, in the light theme
 
@@ -61,6 +65,7 @@ really are.
 
 | Format | Notes |
 |---|---|
+| ZIP | Every entry, the central directory and ZIP64; also `.docx`, `.jar`, `.apk` and other files that are ZIP inside. Stored and deflate entries are decoded; for other methods, encrypted and split archives only the headers are shown |
 | Gzip | Several members, optional header fields, both checks verified |
 | Zlib | With preset dictionaries, which you can load |
 | Raw deflate | Has no signature; detected if the whole file is valid |
@@ -123,7 +128,10 @@ On Windows, a checkout with a very long path can make the linker fail with
 - **Dictionary** lists the phrases that copies repeat. If a zlib file needs a
   preset dictionary, load it there to decompress everything and to see which
   parts of it are used.
-- Damaged files show everything up to the damage, with a list of problems.
+- In a ZIP file, positions in decompressed data count from the start of the
+  entry. Problems include headers that contradict the central directory.
+- Damaged files show everything up to the damage, with a list of problems. In a
+  ZIP file, damage to one entry does not hide the others.
 
 | Key | |
 |---|---|

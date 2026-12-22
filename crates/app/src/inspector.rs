@@ -222,7 +222,11 @@ fn node(ui: &mut Ui, session: &Session, id: NodeId, action: &mut Option<Action>)
     if output > 0 {
         rows.push((
             "Produces",
-            format!("{} at {}", text::size(output), text::count(node.output.start)),
+            format!(
+                "{} at {}",
+                text::size(output),
+                text::count(node.output.start - doc.file_start(node.output.start))
+            ),
         ));
         rows.push(("Ratio", text::ratio(node.bits.len().div_ceil(8), output)));
     }
@@ -313,7 +317,10 @@ fn element(ui: &mut Ui, session: &Session, at: ElementRef, action: &mut Option<A
         ),
     ));
     if element.output_len > 0 {
-        rows.push(("Writes at", text::count(element.output_start)));
+        rows.push((
+            "Writes at",
+            text::count(element.output_start - doc.file_start(element.output_start)),
+        ));
     }
     facts(ui, "element", &rows);
 
@@ -372,8 +379,9 @@ fn references(
     let doc = &*session.doc;
     section(ui, "Copied from");
     if let Some(range) = doc.copied_range(element) {
-        let end = text::count(range.end - 1);
-        ui.weak(format!("Decompressed bytes {} to {end}, produced by:", text::count(range.start)));
+        let file = doc.file_start(range.start);
+        let (start, end) = (text::count(range.start - file), text::count(range.end - 1 - file));
+        ui.weak(format!("Decompressed bytes {start} to {end}, produced by:"));
     }
     if distance < element.output_len {
         ui.weak("The copy is longer than its distance, so it repeats its own beginning.");

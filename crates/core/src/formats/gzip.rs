@@ -131,7 +131,7 @@ fn header_fields(data: &[u8], start: usize) -> Vec<Field> {
 }
 
 /// Formats a Unix timestamp without depending on a date library.
-fn utc(seconds: u32) -> String {
+pub(super) fn utc(seconds: u32) -> String {
     let (days, time) = (seconds / 86400, seconds % 86400);
     // From Howard Hinnant's "chrono-compatible low-level date algorithms".
     let z = days + 719_468;

@@ -88,7 +88,7 @@ struct Header {
 fn read_header(r: &mut BitReader, emit: &mut dyn FnMut(Part, BitRange)) -> Result<Header, Stop> {
     fn eof(r: &BitReader) -> impl Fn(OutOfData) -> Stop + use<> {
         let bit = r.pos();
-        move |_| Stop::corrupt(bit, "The file ends inside a block header.")
+        move |_| Stop::corrupt(bit, "The data ends inside a block header.")
     }
     let mut read = |r: &mut BitReader, count: u32, part: &dyn Fn(u32) -> Part| {
         let start = r.pos();
@@ -206,7 +206,7 @@ fn decode_symbols<E: From<Stop>>(
 ) -> Result<(), E> {
     let fail = |bit, e| {
         E::from(match e {
-            DecodeError::OutOfData => Stop::corrupt(bit, "The file ends inside a block."),
+            DecodeError::OutOfData => Stop::corrupt(bit, "The data ends inside a block."),
             DecodeError::InvalidCode => {
                 Stop::corrupt(bit, "This code is not in the Huffman table.")
             }
@@ -482,11 +482,17 @@ fn parse_stored(
     if available < len {
         return Err(Stop::corrupt(
             b.total_bits(),
-            format!("The file ends inside a stored block: {available} of {len} bytes are present."),
+            format!("The data ends inside a stored block: {available} of {len} bytes are present."),
         ));
     }
     r.skip(len as u32 * 8).expect("checked above");
     Ok(())
+}
+
+/// Adds bytes that a container stores as they are.
+pub(super) fn stored(b: &mut Builder, start: usize, end: usize) -> Result<(), Stop> {
+    let element = stored_element(start, end - start, b.output);
+    b.segment("Stored data", Tag::DeflateStored, 0, b.output, |record| record(element))
 }
 
 fn stored_element(start: usize, len: usize, output: u64) -> Element {
@@ -510,6 +516,8 @@ pub(super) fn fields(data: &[u8], node: &Node) -> Vec<Field> {
     if node.tag != Tag::DeflateBlockHeader {
         return Vec::new();
     }
+    // In a container, other data can follow a header that is cut off.
+    let data = &data[..node.bits.end_byte() as usize];
     let mut fields = Vec::new();
     let mut literals = 0;
     // An error means the header is damaged; the parts before it are shown.
@@ -662,9 +670,9 @@ pub(super) fn element_fields(data: &[u8], node: &Node, element: &Element) -> Vec
 }
 
 pub(super) fn code_tables(data: &[u8], node: &Node) -> Vec<CodeTable> {
-    let header = match node.tag {
-        Tag::DeflateBlockHeader => node.bits.start,
-        Tag::DeflateSymbols => node.aux,
+    let (header, data) = match node.tag {
+        Tag::DeflateBlockHeader => (node.bits.start, &data[..node.bits.end_byte() as usize]),
+        Tag::DeflateSymbols => (node.aux, data),
         _ => return Vec::new(),
     };
     let block = match read_header(&mut BitReader::new(data, header), &mut |_, _| {}) {
