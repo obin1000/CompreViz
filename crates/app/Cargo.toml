@@ -1,0 +1,20 @@
+[package]
+name = "compreviz"
+description = "See how compressed files are laid out on disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+compreviz-core = { path = "../core" }
+eframe = "0.38.1"
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
+flate2 = "1.1"
+snap = "1.1"
+
+[lints]
+workspace = true

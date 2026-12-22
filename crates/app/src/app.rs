@@ -1,0 +1,333 @@
+//! The main window.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use compreviz_core::{FORMATS, Format, Severity};
+use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui};
+
+use crate::inspector::{Inspector, swatch};
+use crate::loading::{Failure, Input, Loading};
+use crate::overview::Overview;
+use crate::session::Session;
+use crate::tree::Tree;
+use crate::view::{Mode, View};
+use crate::{NAME, text, theme};
+
+const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+
+enum State {
+    Empty,
+    Loading(Loading),
+    Failed(Input, Failure),
+    Open(Box<OpenFile>),
+}
+
+struct OpenFile {
+    session: Session,
+    tree: Tree,
+    view: View,
+    overview: Overview,
+    inspector: Inspector,
+}
+
+pub struct App {
+    ctx: egui::Context,
+    state: State,
+    /// Kept when another file is opened.
+    mode: Mode,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context) -> Self {
+        Self { ctx: ctx.clone(), state: State::Empty, mode: Mode::Hex }
+    }
+
+    /// Opens a file, detecting its format unless one is given.
+    pub fn open_path(&mut self, path: PathBuf, format: Option<&'static dyn Format>) {
+        self.open(Input::Path(path), format);
+    }
+
+    /// Opens a file that is already in memory.
+    pub fn open_bytes(&mut self, name: &str, data: Arc<[u8]>) {
+        self.open(Input::Bytes(name.into(), data), None);
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.state, State::Loading(_))
+    }
+
+    fn open(&mut self, input: Input, format: Option<&'static dyn Format>) {
+        let title = format!("{} – {NAME}", input.name());
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        self.state = State::Loading(Loading::start(input, format, &self.ctx));
+    }
+
+    fn choose_file(&mut self) {
+        if let Some(path) = rfd::FileDialog::new().pick_file() {
+            self.open_path(path, None);
+        }
+    }
+
+    fn poll(&mut self) {
+        if let State::Loading(loading) = &self.state
+            && let Some(result) = loading.poll()
+        {
+            let input = loading.input.clone();
+            self.state = match result {
+                Ok(doc) => State::Open(Box::new(OpenFile {
+                    tree: Tree::new(&doc),
+                    view: View::new(),
+                    overview: Overview::default(),
+                    inspector: Inspector::default(),
+                    session: Session::new(doc, input),
+                })),
+                Err(failure) => State::Failed(input, failure),
+            };
+        }
+        if let State::Open(file) = &mut self.state {
+            file.session.poll();
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.poll();
+        let dropped = ui.input_mut(|input| {
+            let path = input.raw.dropped_files.first().map(|file| file.path().to_path_buf());
+            (path, input.consume_shortcut(&OPEN))
+        });
+        if let Some(path) = dropped.0 {
+            self.open_path(path, None);
+        } else if dropped.1 {
+            self.choose_file();
+        }
+
+        let reopen = self.toolbar(ui);
+        if let Some((input, format)) = reopen {
+            self.open(input, format);
+        }
+        match &mut self.state {
+            State::Open(file) => {
+                file.view.mode = self.mode;
+                show_file(file, ui);
+            }
+            _ => self.show_message(ui),
+        }
+    }
+
+    /// Returns a request to interpret the file as another format.
+    fn toolbar(&mut self, ui: &mut Ui) -> Option<(Input, Option<&'static dyn Format>)> {
+        let mut reopen = None;
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let hint = format!("Open a compressed file ({})", ui.ctx().format_shortcut(&OPEN));
+                if ui.button("Open…").on_hover_text(hint).clicked() {
+                    self.choose_file();
+                }
+                if let State::Open(file) = &self.state {
+                    let session = &file.session;
+                    let doc = &session.doc;
+                    ui.separator();
+                    ui.strong(session.input.name());
+                    let label = ui.label("Format");
+                    egui::ComboBox::from_id_salt("format")
+                        .selected_text(doc.format().name())
+                        .show_ui(ui, |ui| {
+                            for &format in FORMATS {
+                                let current = format.id() == doc.format().id();
+                                if ui.selectable_label(current, format.name()).clicked() && !current
+                                {
+                                    reopen = Some((session.input.clone(), Some(format)));
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    let (from, to) = (doc.total_bits() / 8, doc.output_len());
+                    ui.label(format!(
+                        "{} on disk, {} decompressed ({})",
+                        text::size(from),
+                        text::size(to),
+                        text::ratio(from, to)
+                    ));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme_menu(ui);
+                    if matches!(self.state, State::Open(_)) {
+                        ui.separator();
+                        for (mode, name, hint) in [
+                            (Mode::List, "List", "One line for every element, with its meaning"),
+                            (Mode::Bits, "Bits", "Every bit, in the order it is read"),
+                            (
+                                Mode::Hex,
+                                "Hex",
+                                "Every byte; colours show which bits belong together",
+                            ),
+                        ] {
+                            ui.selectable_value(&mut self.mode, mode, name).on_hover_text(hint);
+                        }
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        });
+        reopen
+    }
+
+    /// Fills the window when there is no file to show.
+    fn show_message(&mut self, ui: &mut Ui) {
+        enum Request {
+            Choose,
+            Cancel,
+            OpenAs(Input, &'static dyn Format),
+        }
+        let mut request = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.add_space(ui.available_height() * 0.3);
+            ui.vertical_centered(|ui| match &self.state {
+                State::Empty => {
+                    ui.heading("Open or drop a compressed file");
+                    ui.add_space(6.0);
+                    let names: Vec<_> = FORMATS.iter().map(|format| format.name()).collect();
+                    ui.weak(names.join(", "));
+                    ui.add_space(14.0);
+                    if ui.button("Open…").clicked() {
+                        request = Some(Request::Choose);
+                    }
+                }
+                State::Loading(loading) => {
+                    ui.heading(format!("Analysing {}", loading.input.name()));
+                    ui.add_space(10.0);
+                    ui.add(egui::ProgressBar::new(loading.progress()).desired_width(320.0));
+                    ui.add_space(10.0);
+                    if ui.button("Cancel").clicked() {
+                        request = Some(Request::Cancel);
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                State::Failed(input, Failure::Unreadable(reason)) => {
+                    ui.heading(format!("Could not open {}", input.name()));
+                    ui.add_space(6.0);
+                    ui.label(reason);
+                }
+                State::Failed(input, Failure::Unrecognized) => {
+                    ui.heading(format!("The format of {} was not recognised", input.name()));
+                    ui.add_space(6.0);
+                    ui.label("Raw deflate and raw Snappy have no signature, so a damaged file cannot be detected.");
+                    ui.label("If you know the format, open the file as:");
+                    ui.add_space(10.0);
+                    for &format in FORMATS {
+                        if ui.button(format.name()).clicked() {
+                            request = Some(Request::OpenAs(input.clone(), format));
+                        }
+                    }
+                }
+                State::Open(_) => {}
+            });
+        });
+        match request {
+            Some(Request::Choose) => self.choose_file(),
+            Some(Request::Cancel) => self.state = State::Empty,
+            Some(Request::OpenAs(input, format)) => self.open(input, Some(format)),
+            None => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+fn show_file(file: &mut OpenFile, ui: &mut Ui) {
+    let OpenFile { session, tree, view, overview, inspector } = file;
+    if ui.memory(|m| m.focused().is_none()) {
+        let step = ui.input_mut(|input| {
+            let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
+            (pressed(Key::ArrowLeft), pressed(Key::ArrowRight))
+        });
+        if step.0 != step.1 {
+            session.step(step.1, ui.ctx());
+        }
+    }
+
+    egui::Panel::top("overview").show(ui, |ui| {
+        ui.add_space(2.0);
+        overview.show(ui, session);
+        legend(ui);
+        ui.add_space(2.0);
+    });
+    problems(ui, session);
+    egui::Panel::left("outline").default_size(290.0).min_size(160.0).show(ui, |ui| {
+        tree.show(ui, session);
+    });
+    egui::Panel::right("inspector").default_size(340.0).min_size(240.0).show(ui, |ui| {
+        ui.add_space(4.0);
+        inspector.show(ui, session);
+    });
+    let frame = egui::Frame::new().fill(theme::surface(ui.visuals()));
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| view.show(ui, session));
+}
+
+fn theme_menu(ui: &mut Ui) {
+    use egui::ThemePreference::{Dark, Light, System};
+    ui.menu_button("Theme", |ui| {
+        let current = ui.ctx().options(|options| options.theme_preference);
+        for (theme, name) in [(System, "Same as system"), (Light, "Light"), (Dark, "Dark")] {
+            if ui.selectable_label(current == theme, name).clicked() {
+                ui.ctx().set_theme(theme);
+            }
+        }
+    });
+}
+
+fn legend(ui: &mut Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        for (role, name) in theme::LEGEND {
+            swatch(ui, theme::role(role, ui.visuals()));
+            ui.label(RichText::new(name).small());
+            ui.add_space(8.0);
+        }
+        swatch(ui, theme::source(ui.visuals()));
+        ui.label(RichText::new("Source of the selected copy").small());
+    });
+}
+
+/// Lists what is wrong with the file, if anything.
+fn problems(ui: &mut Ui, session: &mut Session) {
+    let doc = session.doc.clone();
+    let problems = doc.diagnostics();
+    if problems.is_empty() {
+        return;
+    }
+    let rows = problems.len().min(5) as f32;
+    egui::Panel::bottom("problems").resizable(true).default_size(14.0 + rows * 22.0).show(
+        ui,
+        |ui| {
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+                ui,
+                18.0,
+                problems.len(),
+                |ui, range| {
+                    for problem in &problems[range] {
+                        ui.horizontal(|ui| {
+                            let (name, color) = match problem.severity {
+                                Severity::Error => ("Error", ui.visuals().error_fg_color),
+                                Severity::Warning => ("Warning", ui.visuals().warn_fg_color),
+                            };
+                            ui.label(RichText::new(name).color(color).strong());
+                            if ui.link(text::offset(problem.bit)).clicked() {
+                                session.select_bit(problem.bit, ui.ctx());
+                            }
+                            ui.label(&problem.message);
+                        });
+                    }
+                },
+            );
+        },
+    );
+}
