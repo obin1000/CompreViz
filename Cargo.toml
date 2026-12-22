@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/obin1000/CompreViz"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+debug = "line-tables-only"
+
+# Decoding is painfully slow without optimisation, even while developing.
+[profile.dev.package.compreviz-core]
+opt-level = 2
+[profile.dev.package."*"]
+opt-level = 1

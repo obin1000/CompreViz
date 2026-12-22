@@ -1,0 +1,13 @@
+[package]
+name = "compreviz-core"
+description = "Parses compressed files into their on-disk structure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+crc32fast = "1.5"
+
+[lints]
+workspace = true
